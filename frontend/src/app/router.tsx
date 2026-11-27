@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { createBrowserRouter } from "react-router-dom";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { RouteFallback } from "@/components/ui/RouteFallback";
+import { RequireAdmin } from "@/features/admin/components/RequireAdmin";
 
 const LandingPage = lazy(() =>
   import("@/features/catalog/pages/LandingPage").then((m) => ({ default: m.LandingPage })),
@@ -41,6 +42,33 @@ const NotFoundPage = lazy(() =>
   import("@/app/NotFoundPage").then((m) => ({ default: m.NotFoundPage })),
 );
 
+const AdminLayout = lazy(() =>
+  import("@/features/admin/components/AdminLayout").then((m) => ({ default: m.AdminLayout })),
+);
+const AdminOverviewPage = lazy(() =>
+  import("@/features/admin/pages/AdminOverviewPage").then((m) => ({
+    default: m.AdminOverviewPage,
+  })),
+);
+const AdminProductsPage = lazy(() =>
+  import("@/features/admin/pages/AdminProductsPage").then((m) => ({
+    default: m.AdminProductsPage,
+  })),
+);
+const AdminCategoriesPage = lazy(() =>
+  import("@/features/admin/pages/AdminCategoriesPage").then((m) => ({
+    default: m.AdminCategoriesPage,
+  })),
+);
+const AdminOrdersPage = lazy(() =>
+  import("@/features/admin/pages/AdminOrdersPage").then((m) => ({ default: m.AdminOrdersPage })),
+);
+const AdminCustomersPage = lazy(() =>
+  import("@/features/admin/pages/AdminCustomersPage").then((m) => ({
+    default: m.AdminCustomersPage,
+  })),
+);
+
 function withSuspense(node: ReactNode) {
   return <Suspense fallback={<RouteFallback />}>{node}</Suspense>;
 }
@@ -61,6 +89,23 @@ export const router = createBrowserRouter([
       { path: "register", element: withSuspense(<RegisterPage />) },
       { path: "account", element: withSuspense(<AccountPage />) },
       { path: "*", element: withSuspense(<NotFoundPage />) },
+    ],
+  },
+  {
+    path: "/admin",
+    element: (
+      <RequireAdmin>
+        <Suspense fallback={<RouteFallback />}>
+          <AdminLayout />
+        </Suspense>
+      </RequireAdmin>
+    ),
+    children: [
+      { index: true, element: withSuspense(<AdminOverviewPage />) },
+      { path: "products", element: withSuspense(<AdminProductsPage />) },
+      { path: "categories", element: withSuspense(<AdminCategoriesPage />) },
+      { path: "orders", element: withSuspense(<AdminOrdersPage />) },
+      { path: "customers", element: withSuspense(<AdminCustomersPage />) },
     ],
   },
 ]);

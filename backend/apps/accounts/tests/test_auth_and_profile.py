@@ -102,6 +102,21 @@ def test_login_refresh_rotation_and_logout_blacklist(api_client, customer_user):
     assert after_logout_resp.status_code == 401
 
 
+def test_refresh_with_deleted_user_returns_401_and_clears_cookie(api_client, customer_user):
+    login_resp = api_client.post(
+        reverse("auth-login"),
+        {"email": "alice@example.com", "password": "StrongPassword!123"},
+        format="json",
+    )
+    refresh_val = login_resp.cookies[settings.AUTH_REFRESH_COOKIE_NAME].value
+    customer_user.delete()
+
+    api_client.cookies[settings.AUTH_REFRESH_COOKIE_NAME] = refresh_val
+    resp = api_client.post(reverse("auth-refresh"))
+    assert resp.status_code == 401
+    assert resp.cookies[settings.AUTH_REFRESH_COOKIE_NAME].value == ""
+
+
 def test_login_rejects_inactive_user(api_client, customer_user):
     customer_user.is_active = False
     customer_user.save(update_fields=["is_active"])

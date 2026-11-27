@@ -1,6 +1,7 @@
 """Authentication token cookie and address management services."""
 
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.response import Response
@@ -51,7 +52,7 @@ def rotate_refresh_token(raw_token: str) -> dict[str, str]:
     serializer = TokenRefreshSerializer(data={"refresh": raw_token})
     try:
         serializer.is_valid(raise_exception=True)
-    except TokenError as exc:
+    except (TokenError, ObjectDoesNotExist) as exc:
         raise AuthenticationFailed("Invalid or expired refresh token.") from exc
 
     return serializer.validated_data

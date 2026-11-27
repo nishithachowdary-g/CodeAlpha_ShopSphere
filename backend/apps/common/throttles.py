@@ -1,6 +1,6 @@
 """Scoped rate-limiting throttles."""
 
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -13,3 +13,7 @@ class RegisterRateThrottle(AnonRateThrottle):
 
 class RefreshRateThrottle(AnonRateThrottle):
     scope = "auth_refresh"
+
+
+class CheckoutRateThrottle(UserRateThrottle):
+    scope = "checkout_create"

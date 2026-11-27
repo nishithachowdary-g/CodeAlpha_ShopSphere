@@ -99,6 +99,9 @@ class ProductVariant(TimeStampedUUIDModel):
 
     class Meta:
         ordering = ["-is_default", "created_at"]
+        indexes = [
+            models.Index(fields=["is_active", "stock_qty"]),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=Q(price__gte=0),

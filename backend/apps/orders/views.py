@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.common.permissions import IsOwnerOrAdmin
+from apps.common.throttles import CheckoutRateThrottle
 
 from .models import Order
 from .payments import handle_stripe_webhook, is_stripe_configured, process_sandbox_payment
@@ -48,6 +49,11 @@ class OrderListCreateView(generics.ListCreateAPIView):
     """List user orders or atomically create a new order from the user's cart."""
 
     permission_classes = [IsAuthenticated]
+
+    def get_throttles(self):
+        if self.request.method == "POST":
+            return [CheckoutRateThrottle()]
+        return super().get_throttles()
 
     def get_serializer_class(self):
         return OrderCreateSerializer if self.request.method == "POST" else OrderListSerializer

@@ -139,6 +139,11 @@ export function AccountPage() {
           <p className="mt-1 text-sm text-muted">{user.email}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          {user.role === "ADMIN" && (
+            <Link to="/admin" className={buttonClasses({ size: "sm" })}>
+              Studio Admin
+            </Link>
+          )}
           <Link to="/orders" className={buttonClasses({ variant: "outline", size: "sm" })}>
             Order History
           </Link>

@@ -85,7 +85,12 @@ class RefreshTokenView(APIView):
     @extend_schema(request=None, responses={200: dict}, tags=["Auth"])
     def post(self, request) -> Response:
         raw_refresh = request.COOKIES.get(settings.AUTH_REFRESH_COOKIE_NAME, "")
-        rotated = rotate_refresh_token(raw_refresh)
+        try:
+            rotated = rotate_refresh_token(raw_refresh)
+        except Exception as exc:
+            response = self.handle_exception(exc)
+            clear_refresh_cookie(response)
+            return response
 
         response = Response({"access": rotated["access"]}, status=status.HTTP_200_OK)
         if "refresh" in rotated:

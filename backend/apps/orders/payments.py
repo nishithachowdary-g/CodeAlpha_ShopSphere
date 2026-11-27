@@ -29,7 +29,7 @@ class PaymentConfigurationError(APIException):
 
 def is_stripe_configured() -> bool:
     key = getattr(settings, "STRIPE_SECRET_KEY", "") or ""
-    return bool(key and not key.endswith("replace_me") and key.startswith(("sk_test_", "sk_live_")))
+    return bool(key and not key.endswith("replace_me") and key.startswith("sk_test_"))
 
 
 def _is_webhook_configured() -> bool:
@@ -60,6 +60,11 @@ def initialize_payment_for_order(
         )
 
     if provider == PaymentProvider.STRIPE_SANDBOX:
+        raw_key = getattr(settings, "STRIPE_SECRET_KEY", "") or ""
+        if raw_key.startswith("sk_live_"):
+            raise PaymentConfigurationError(
+                "Live Stripe keys are disabled. Configure Stripe test mode (sk_test_...)."
+            )
         if not is_stripe_configured():
             raise PaymentConfigurationError(
                 "Stripe test keys are not configured. Set STRIPE_SECRET_KEY in .env "

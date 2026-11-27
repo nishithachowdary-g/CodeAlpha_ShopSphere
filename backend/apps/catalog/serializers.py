@@ -163,20 +163,24 @@ class AdminCategorySerializer(serializers.ModelSerializer):
     """Admin CRUD serializer for categories."""
 
     slug = serializers.SlugField(required=False)
+    parent_name = serializers.CharField(source="parent.name", read_only=True, default=None)
+    product_count = serializers.IntegerField(read_only=True, default=0)
 
     class Meta:
         model = Category
         fields = [
             "id",
             "parent",
+            "parent_name",
             "name",
             "slug",
             "description",
             "is_active",
             "sort_order",
+            "product_count",
             "created_at",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "parent_name", "product_count", "created_at"]
 
     def validate(self, attrs: dict) -> dict:
         if not attrs.get("slug") and attrs.get("name"):
@@ -208,14 +212,17 @@ class AdminProductSerializer(serializers.ModelSerializer):
     """Admin CRUD serializer for products and their SKU variants."""
 
     slug = serializers.SlugField(required=False)
+    category_name = serializers.CharField(source="category.name", read_only=True)
     variants = AdminVariantWriteSerializer(many=True, required=False)
     images = ProductImageSerializer(many=True, read_only=True)
+    total_stock = serializers.IntegerField(read_only=True, default=0)
 
     class Meta:
         model = Product
         fields = [
             "id",
             "category",
+            "category_name",
             "name",
             "slug",
             "subtitle",
@@ -225,12 +232,20 @@ class AdminProductSerializer(serializers.ModelSerializer):
             "compare_at_price",
             "is_featured",
             "is_active",
+            "total_stock",
             "variants",
             "images",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "images", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "category_name",
+            "total_stock",
+            "images",
+            "created_at",
+            "updated_at",
+        ]
 
     def validate(self, attrs: dict) -> dict:
         if not attrs.get("slug") and attrs.get("name") and self.instance is None:

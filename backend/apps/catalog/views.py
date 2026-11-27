@@ -7,19 +7,21 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
 from apps.common.permissions import IsAdminRole
+from apps.common.services import record_audit_log
 
 from .filters import ProductFilter
-from .models import Category, Product, ProductImage, Review
+from .models import Category, Product, ProductImage, ProductVariant, Review
 from .serializers import (
     AdminCategorySerializer,
     AdminProductImageUploadSerializer,
     AdminProductSerializer,
+    AdminVariantWriteSerializer,
     CategorySerializer,
     ProductDetailSerializer,
     ProductListSerializer,
@@ -128,16 +130,53 @@ class ProductReviewListCreateView(generics.ListCreateAPIView):
 class AdminCategoryViewSet(viewsets.ModelViewSet):
     """Admin category management endpoints."""
 
-    queryset = Category.objects.select_related("parent").all().order_by("sort_order", "name")
     serializer_class = AdminCategorySerializer
     permission_classes = [IsAdminRole]
     pagination_class = None
 
+    def get_queryset(self):
+        return (
+            Category.objects.select_related("parent")
+            .annotate(product_count=Count("products", distinct=True))
+            .order_by("sort_order", "name")
+        )
+
+    def perform_create(self, serializer):
+        category = serializer.save()
+        record_audit_log(
+            actor=self.request.user,
+            action="CATEGORY_CREATED",
+            target_type="Category",
+            target_id=category.id,
+            summary=f"Created category '{category.name}'",
+        )
+
+    def perform_update(self, serializer):
+        category = serializer.save()
+        record_audit_log(
+            actor=self.request.user,
+            action="CATEGORY_UPDATED",
+            target_type="Category",
+            target_id=category.id,
+            summary=f"Updated category '{category.name}'",
+        )
+
     def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        name = instance.name
+        cat_id = instance.id
         try:
-            return super().destroy(request, *args, **kwargs)
+            response = super().destroy(request, *args, **kwargs)
         except ProtectedError as exc:
             raise ConflictError("Cannot delete a category that still contains products.") from exc
+        record_audit_log(
+            actor=request.user,
+            action="CATEGORY_DELETED",
+            target_type="Category",
+            target_id=cat_id,
+            summary=f"Deleted category '{name}'",
+        )
+        return response
 
 
 class AdminProductViewSet(viewsets.ModelViewSet):
@@ -145,11 +184,154 @@ class AdminProductViewSet(viewsets.ModelViewSet):
 
     serializer_class = AdminProductSerializer
     permission_classes = [IsAdminRole]
+    ordering_fields = ["created_at", "base_price", "name", "total_stock"]
+    ordering = ["-created_at"]
 
     def get_queryset(self):
-        return (
-            Product.objects.select_related("category").prefetch_related("variants", "images").all()
+        qs = (
+            Product.objects.select_related("category")
+            .prefetch_related("variants", "images")
+            .annotate(
+                total_stock=Coalesce(
+                    Sum("variants__stock_qty", filter=Q(variants__is_active=True)), 0
+                )
+            )
         )
+
+        search = (self.request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(
+                Q(name__icontains=search)
+                | Q(brand__icontains=search)
+                | Q(slug__icontains=search)
+                | Q(variants__sku__icontains=search)
+            ).distinct()
+
+        category = (self.request.query_params.get("category") or "").strip()
+        if category:
+            qs = qs.filter(Q(category__slug=category) | Q(category_id=category))
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active in {"true", "false"}:
+            qs = qs.filter(is_active=(is_active == "true"))
+
+        stock_status = (self.request.query_params.get("stock_status") or "").strip().lower()
+        if stock_status == "out":
+            qs = qs.filter(total_stock=0)
+        elif stock_status == "low":
+            qs = qs.filter(total_stock__gte=1, total_stock__lte=5)
+        elif stock_status == "in":
+            qs = qs.filter(total_stock__gt=0)
+
+        return qs
+
+    def perform_create(self, serializer):
+        product = serializer.save()
+        record_audit_log(
+            actor=self.request.user,
+            action="PRODUCT_CREATED",
+            target_type="Product",
+            target_id=product.id,
+            summary=f"Created product '{product.name}'",
+        )
+
+    def perform_update(self, serializer):
+        product = serializer.save()
+        record_audit_log(
+            actor=self.request.user,
+            action="PRODUCT_UPDATED",
+            target_type="Product",
+            target_id=product.id,
+            summary=f"Updated product '{product.name}'",
+        )
+
+    def perform_destroy(self, instance):
+        prod_id = instance.id
+        name = instance.name
+        instance.delete()
+        record_audit_log(
+            actor=self.request.user,
+            action="PRODUCT_DELETED",
+            target_type="Product",
+            target_id=prod_id,
+            summary=f"Deleted product '{name}'",
+        )
+
+    @extend_schema(
+        request=AdminVariantWriteSerializer,
+        responses={201: AdminVariantWriteSerializer},
+        tags=["Admin Catalog"],
+    )
+    @action(detail=True, methods=["post"], url_path="variants")
+    def create_variant(self, request, pk=None) -> Response:
+        product = self.get_object()
+        serializer = AdminVariantWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data.pop("id", None)
+
+        with transaction.atomic():
+            if data.get("is_default"):
+                ProductVariant.objects.filter(product=product, is_default=True).update(
+                    is_default=False
+                )
+            variant = ProductVariant.objects.create(product=product, **data)
+
+        record_audit_log(
+            actor=request.user,
+            action="VARIANT_CREATED",
+            target_type="ProductVariant",
+            target_id=variant.id,
+            summary=f"Added variant '{variant.sku}' to '{product.name}'",
+        )
+        return Response(AdminVariantWriteSerializer(variant).data, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True,
+        methods=["patch", "delete"],
+        url_path=r"variants/(?P<variant_id>[^/.]+)",
+    )
+    def manage_variant(self, request, pk=None, variant_id=None) -> Response:
+        product = self.get_object()
+        variant = get_object_or_404(ProductVariant, id=variant_id, product=product)
+
+        if request.method == "DELETE":
+            if product.variants.count() <= 1:
+                raise ValidationError({"variant": "A product must retain at least one variant."})
+            sku = variant.sku
+            variant.delete()
+            record_audit_log(
+                actor=request.user,
+                action="VARIANT_DELETED",
+                target_type="ProductVariant",
+                target_id=variant_id,
+                summary=f"Removed variant '{sku}' from '{product.name}'",
+            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        serializer = AdminVariantWriteSerializer(variant, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data.pop("id", None)
+
+        with transaction.atomic():
+            if data.get("is_default"):
+                ProductVariant.objects.filter(product=product, is_default=True).exclude(
+                    id=variant.id
+                ).update(is_default=False)
+            for field, val in data.items():
+                setattr(variant, field, val)
+            variant.save()
+
+        record_audit_log(
+            actor=request.user,
+            action="VARIANT_UPDATED",
+            target_type="ProductVariant",
+            target_id=variant.id,
+            summary=f"Updated variant '{variant.sku}' (stock={variant.stock_qty})",
+            metadata={"stock_qty": variant.stock_qty, "price": str(variant.price)},
+        )
+        return Response(AdminVariantWriteSerializer(variant).data, status=status.HTTP_200_OK)
 
     @extend_schema(
         request=AdminProductImageUploadSerializer,
@@ -174,6 +356,13 @@ class AdminProductViewSet(viewsets.ModelViewSet):
                 )
             image = serializer.save(product=product)
 
+        record_audit_log(
+            actor=request.user,
+            action="PRODUCT_IMAGE_UPLOADED",
+            target_type="ProductImage",
+            target_id=image.id,
+            summary=f"Uploaded image for '{product.name}'",
+        )
         return Response(
             AdminProductImageUploadSerializer(image, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -181,12 +370,38 @@ class AdminProductViewSet(viewsets.ModelViewSet):
 
     @action(
         detail=True,
-        methods=["delete"],
+        methods=["patch", "delete"],
         url_path=r"images/(?P<image_id>[^/.]+)",
     )
     def delete_image(self, request, pk=None, image_id=None) -> Response:
         product = self.get_object()
         image = get_object_or_404(ProductImage, id=image_id, product=product)
+
+        if request.method == "PATCH":
+            with transaction.atomic():
+                is_primary = request.data.get("is_primary")
+                if is_primary is True or str(is_primary).lower() == "true":
+                    ProductImage.objects.filter(product=product, is_primary=True).update(
+                        is_primary=False
+                    )
+                    image.is_primary = True
+                if "alt_text" in request.data:
+                    image.alt_text = str(request.data["alt_text"])[:200]
+                if "sort_order" in request.data:
+                    image.sort_order = max(0, int(request.data["sort_order"]))
+                image.save()
+            return Response(
+                AdminProductImageUploadSerializer(image, context={"request": request}).data,
+                status=status.HTTP_200_OK,
+            )
+
         image.image.delete(save=False)
         image.delete()
+        record_audit_log(
+            actor=request.user,
+            action="PRODUCT_IMAGE_DELETED",
+            target_type="ProductImage",
+            target_id=image_id,
+            summary=f"Deleted image from '{product.name}'",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)

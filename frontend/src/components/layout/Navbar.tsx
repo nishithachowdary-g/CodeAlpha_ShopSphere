@@ -123,6 +123,15 @@ export function Navbar() {
             </Link>
           )}
 
+          {user?.role === "ADMIN" && (
+            <Link
+              to="/admin"
+              className="hidden h-8 items-center rounded-sm bg-forest px-2.5 text-[11px] font-semibold tracking-wide uppercase text-canvas hover:bg-forest-hover sm:inline-flex"
+            >
+              Admin
+            </Link>
+          )}
+
           <Link
             to={user ? "/account" : "/login"}
             aria-label={user ? "Account profile" : "Sign in"}
@@ -220,6 +229,15 @@ export function Navbar() {
                   className="rounded-sm px-3 py-2.5 text-sm font-medium text-ink hover:bg-stone"
                 >
                   Order History
+                </Link>
+              )}
+              {user?.role === "ADMIN" && (
+                <Link
+                  to="/admin"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-sm px-3 py-2.5 text-sm font-semibold text-bronze hover:bg-stone"
+                >
+                  Studio Admin
                 </Link>
               )}
               <Link
