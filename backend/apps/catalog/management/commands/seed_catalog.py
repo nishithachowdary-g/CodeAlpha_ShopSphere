@@ -1,11 +1,15 @@
 """Idempotent management command to populate an initial realistic catalog."""
 
 from decimal import Decimal
+from pathlib import Path
 
+from django.core.files import File
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from apps.catalog.models import Category, Product, ProductVariant
+from apps.catalog.models import Category, Product, ProductImage, ProductVariant
+
+SEED_ASSETS_DIR = Path(__file__).resolve().parents[2] / "seed_assets"
 
 SEED_CATEGORIES = [
     {
@@ -273,6 +277,17 @@ class Command(BaseCommand):
                         "is_active": True,
                     },
                 )
+
+            asset_path = SEED_ASSETS_DIR / f"{product.slug}.webp"
+            if asset_path.exists() and not product.images.exists():
+                with asset_path.open("rb") as fh:
+                    ProductImage.objects.create(
+                        product=product,
+                        image=File(fh, name=f"{product.slug}.webp"),
+                        alt_text=product.name,
+                        is_primary=True,
+                        sort_order=0,
+                    )
 
         self.stdout.write(
             self.style.SUCCESS(
