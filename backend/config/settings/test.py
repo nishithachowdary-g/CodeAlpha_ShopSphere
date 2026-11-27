@@ -44,6 +44,8 @@ MAILERS = {
     }
 }
 
+PAYMENT_SANDBOX_MODE = True
+
 # Disable global throttling in tests by default; throttle tests override explicitly.
 REST_FRAMEWORK = {
     **REST_FRAMEWORK,

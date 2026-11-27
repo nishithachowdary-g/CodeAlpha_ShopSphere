@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/features/auth/context/useAuth";
 import { ApiError } from "@/lib/apiClient";
@@ -7,6 +7,9 @@ import { ApiError } from "@/lib/apiClient";
 export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const nextPath = searchParams.get("next");
+  const safeNext = nextPath && nextPath.startsWith("/") ? nextPath : "/account";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -19,7 +22,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login({ email: email.trim(), password });
-      navigate("/account");
+      navigate(safeNext);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to sign in.");
     } finally {
@@ -81,7 +84,10 @@ export function LoginPage() {
 
         <p className="text-center text-xs text-muted">
           New to ShopSphere?{" "}
-          <Link to="/register" className="font-semibold text-forest hover:underline">
+          <Link
+            to={nextPath ? `/register?next=${encodeURIComponent(safeNext)}` : "/register"}
+            className="font-semibold text-forest hover:underline"
+          >
             Create an account
           </Link>
         </p>

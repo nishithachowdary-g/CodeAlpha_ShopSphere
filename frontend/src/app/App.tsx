@@ -6,6 +6,7 @@ import { router } from "@/app/router";
 import { PageErrorBoundary } from "@/components/ui/PageErrorBoundary";
 import { AuthProvider } from "@/features/auth/context/AuthContext";
 import { BagProvider } from "@/features/bag/context/BagContext";
+import { WishlistProvider } from "@/features/wishlist/context/WishlistContext";
 
 export function App() {
   return (
@@ -13,9 +14,11 @@ export function App() {
       <MotionConfig reducedMotion="user">
         <QueryClientProvider client={queryClient}>
           <AuthProvider>
-            <BagProvider>
-              <RouterProvider router={router} />
-            </BagProvider>
+            <WishlistProvider>
+              <BagProvider>
+                <RouterProvider router={router} />
+              </BagProvider>
+            </WishlistProvider>
           </AuthProvider>
         </QueryClientProvider>
       </MotionConfig>

@@ -1,22 +1,30 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { BagProvider } from "@/features/bag/context/BagContext";
 import { useBag } from "@/features/bag/context/useBag";
 
-const wrapper = ({ children }: { children: ReactNode }) => (
-  <BagProvider>{children}</BagProvider>
-);
+function createWrapper() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={client}>
+        <BagProvider>{children}</BagProvider>
+      </QueryClientProvider>
+    );
+  };
+}
 
 describe("BagContext", () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
 
-  it("adds items, clamps quantities to maxStock, and computes subtotal", () => {
-    const { result } = renderHook(() => useBag(), { wrapper });
+  it("adds guest items, clamps quantities to maxStock, and computes subtotal", async () => {
+    const { result } = renderHook(() => useBag(), { wrapper: createWrapper() });
 
-    act(() => {
-      result.current.addItem(
+    await act(async () => {
+      await result.current.addItem(
         {
           variantId: "var-1",
           productSlug: "solis-anodized-desk-lamp",
@@ -35,15 +43,15 @@ describe("BagContext", () => {
     expect(result.current.totalCount).toBe(1);
     expect(result.current.subtotal).toBe(249);
 
-    act(() => {
-      result.current.updateQuantity("var-1", 5);
+    await act(async () => {
+      await result.current.updateQuantity("var-1", 5);
     });
 
     expect(result.current.totalCount).toBe(2);
     expect(result.current.subtotal).toBe(498);
 
-    act(() => {
-      result.current.removeItem("var-1");
+    await act(async () => {
+      await result.current.removeItem("var-1");
     });
 
     expect(result.current.totalCount).toBe(0);

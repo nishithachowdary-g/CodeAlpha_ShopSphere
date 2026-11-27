@@ -142,9 +142,19 @@ class ReviewSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data: dict) -> Review:
+        from apps.orders.models import OrderItem, PaymentStatus
+
+        product = self.context["product"]
+        user = self.context["request"].user
+        is_verified = OrderItem.objects.filter(
+            order__user=user,
+            order__payment_status=PaymentStatus.PAID,
+            variant__product=product,
+        ).exists()
         return Review.objects.create(
-            product=self.context["product"],
-            user=self.context["request"].user,
+            product=product,
+            user=user,
+            is_verified_purchase=is_verified,
             **validated_data,
         )
 

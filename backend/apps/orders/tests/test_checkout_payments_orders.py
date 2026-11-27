@@ -1,0 +1,389 @@
+"""PostgreSQL integration tests for checkout, concurrency locking, payments, and orders."""
+
+import hashlib
+import hmac
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from unittest.mock import patch
+
+import pytest
+from django.db import connections
+from django.test import override_settings
+from django.urls import reverse
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
+from apps.cart.services import add_item_to_cart
+from apps.catalog.models import Category, Product, ProductVariant
+from apps.orders.models import Order, OrderStatus, PaymentProvider, PaymentStatus, TransactionStatus
+from apps.orders.services import InsufficientStockError, create_order_from_cart
+
+pytestmark = pytest.mark.django_db
+
+SAMPLE_SHIPPING = {
+    "full_name": "Alice Carter",
+    "phone": "555-0101",
+    "line1": "10 Oak Ave",
+    "line2": "Suite 4",
+    "city": "Austin",
+    "state": "TX",
+    "postal_code": "78701",
+    "country": "US",
+}
+
+
+@pytest.fixture
+def api_client() -> APIClient:
+    return APIClient()
+
+
+@pytest.fixture
+def shopper() -> User:
+    return User.objects.create_user(
+        email="buyer@example.com",
+        password="StrongPassword!123",
+        first_name="Alice",
+        last_name="Carter",
+    )
+
+
+@pytest.fixture
+def other_shopper() -> User:
+    return User.objects.create_user(
+        email="other@example.com",
+        password="StrongPassword!123",
+        first_name="Bob",
+        last_name="Stone",
+    )
+
+
+@pytest.fixture
+def stocked_variant() -> ProductVariant:
+    cat = Category.objects.create(name="Audio", slug="audio")
+    prod = Product.objects.create(
+        category=cat,
+        name="Klang Monitor",
+        slug="klang-monitor",
+        brand="Klang Acoustics",
+        description="Hi-fi reference monitor.",
+        base_price=Decimal("200.00"),
+    )
+    return ProductVariant.objects.create(
+        product=prod,
+        sku="KLG-01",
+        label="Walnut",
+        price=Decimal("200.00"),
+        stock_qty=4,
+        is_default=True,
+    )
+
+
+def _stripe_signature_header(payload_bytes: bytes, secret: str) -> str:
+    timestamp = str(int(time.time()))
+    signed_payload = f"{timestamp}.".encode() + payload_bytes
+    sig = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return f"t={timestamp},v1={sig}"
+
+
+def test_checkout_preview_and_server_total_computation(api_client, shopper, stocked_variant):
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+
+    # $200.00 < $250 free-shipping threshold -> $18 shipping + $16 tax = $234.00
+    preview = api_client.post(reverse("checkout-preview"))
+    assert preview.status_code == 200
+    data = preview.json()
+    assert data["subtotal"] == "200.00"
+    assert data["shipping_cost"] == "18.00"
+    assert data["tax_amount"] == "16.00"
+    assert data["total_amount"] == "234.00"
+
+
+def test_order_creation_snapshots_items_ignores_client_totals_and_is_idempotent(
+    api_client, shopper, stocked_variant
+):
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=2)
+
+    payload = {
+        "shipping_address": SAMPLE_SHIPPING,
+        "payment_provider": PaymentProvider.SANDBOX_SIMULATOR,
+        "total_amount": "1.00",  # Must be ignored by server
+        "subtotal": "1.00",
+    }
+    headers = {"HTTP_IDEMPOTENCY_KEY": "checkout-key-001"}
+
+    resp1 = api_client.post(reverse("order-list-create"), payload, format="json", **headers)
+    assert resp1.status_code == 201
+    order_data = resp1.json()
+    # 2 * $200 = $400 (>= $250 -> $0 shipping), 8% tax = $32 -> $432.00
+    assert order_data["subtotal"] == "400.00"
+    assert order_data["shipping_cost"] == "0.00"
+    assert order_data["tax_amount"] == "32.00"
+    assert order_data["total_amount"] == "432.00"
+    assert order_data["status"] == OrderStatus.PENDING_PAYMENT
+
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    # Duplicate request with same Idempotency-Key returns same order without decrementing stock
+    resp2 = api_client.post(reverse("order-list-create"), payload, format="json", **headers)
+    assert resp2.status_code == 200
+    assert resp2.json()["order_number"] == order_data["order_number"]
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    # Mutate catalog price/name later -> order item snapshot remains immutable
+    stocked_variant.price = Decimal("999.00")
+    stocked_variant.save()
+    stocked_variant.product.name = "Renamed Product"
+    stocked_variant.product.save()
+
+    detail = api_client.get(
+        reverse("order-detail", kwargs={"order_number": order_data["order_number"]})
+    )
+    assert detail.status_code == 200
+    assert detail.json()["items"][0]["product_name"] == "Klang Monitor"
+    assert detail.json()["items"][0]["unit_price"] == "200.00"
+
+
+def test_sandbox_payment_flow_require_action_fail_retry_and_succeed(
+    api_client, shopper, stocked_variant
+):
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+
+    order_resp = api_client.post(
+        reverse("order-list-create"),
+        {
+            "shipping_address": SAMPLE_SHIPPING,
+            "payment_provider": PaymentProvider.SANDBOX_SIMULATOR,
+        },
+        format="json",
+    )
+    order_number = order_resp.json()["order_number"]
+    tx_id = order_resp.json()["transactions"][0]["id"]
+
+    # 3DS / requires_action keeps order pending
+    action_resp = api_client.post(
+        reverse("payment-sandbox-confirm"),
+        {"transaction_id": tx_id, "action": "require_action"},
+        format="json",
+    )
+    assert action_resp.status_code == 200
+    assert action_resp.json()["transactions"][0]["status"] == TransactionStatus.REQUIRES_ACTION
+    assert action_resp.json()["status"] == OrderStatus.PENDING_PAYMENT
+
+    # Simulated decline marks payment FAILED
+    fail_resp = api_client.post(
+        reverse("payment-sandbox-confirm"),
+        {"transaction_id": tx_id, "action": "fail"},
+        format="json",
+    )
+    assert fail_resp.status_code == 200
+    assert fail_resp.json()["payment_status"] == PaymentStatus.FAILED
+    assert fail_resp.json()["status"] == OrderStatus.PENDING_PAYMENT
+
+    # Retry payment creates a fresh transaction, then succeed marks order PAID
+    retry_resp = api_client.post(
+        reverse("order-retry-payment", kwargs={"order_number": order_number}),
+        {"payment_provider": PaymentProvider.SANDBOX_SIMULATOR},
+        format="json",
+    )
+    assert retry_resp.status_code == 200
+    new_tx_id = retry_resp.json()["transactions"][0]["id"]
+    assert new_tx_id != tx_id
+
+    ok_resp = api_client.post(
+        reverse("payment-sandbox-confirm"),
+        {"transaction_id": new_tx_id, "action": "succeed"},
+        format="json",
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["status"] == OrderStatus.PAID
+    assert ok_resp.json()["payment_status"] == PaymentStatus.PAID
+
+
+@override_settings(PAYMENT_SANDBOX_MODE=False)
+def test_sandbox_simulator_blocked_when_disabled(api_client, shopper, stocked_variant):
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+
+    resp = api_client.post(
+        reverse("order-list-create"),
+        {
+            "shipping_address": SAMPLE_SHIPPING,
+            "payment_provider": PaymentProvider.SANDBOX_SIMULATOR,
+        },
+        format="json",
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "PAYMENT_NOT_CONFIGURED"
+
+
+@override_settings(
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_stripe_test_mode_intent_and_webhook_signature_verification(
+    api_client, shopper, stocked_variant
+):
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+
+    with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
+        mock_create.return_value = {
+            "id": "pi_test_123456",
+            "client_secret": "pi_test_123456_secret_abc",
+            "livemode": False,
+        }
+        order_resp = api_client.post(
+            reverse("order-list-create"),
+            {
+                "shipping_address": SAMPLE_SHIPPING,
+                "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+            },
+            format="json",
+        )
+        assert order_resp.status_code == 201
+        mock_create.assert_called_once()
+        assert mock_create.call_args.kwargs["amount"] == 23400  # $234.00 in cents
+
+    order_number = order_resp.json()["order_number"]
+
+    # Tampered signature must be rejected
+    event_payload = {
+        "id": "evt_test_1",
+        "type": "payment_intent.succeeded",
+        "data": {"object": {"id": "pi_test_123456"}},
+    }
+    raw_body = json.dumps(event_payload).encode("utf-8")
+
+    bad_sig_resp = api_client.post(
+        reverse("stripe-webhook"),
+        data=raw_body,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE="t=12345,v1=deadbeef",
+    )
+    assert bad_sig_resp.status_code == 400
+    assert Order.objects.get(order_number=order_number).status == OrderStatus.PENDING_PAYMENT
+
+    # Valid Stripe HMAC signature transitions order to PAID
+    valid_sig = _stripe_signature_header(raw_body, "whsec_test_mock_secret")
+    good_resp = api_client.post(
+        reverse("stripe-webhook"),
+        data=raw_body,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE=valid_sig,
+    )
+    assert good_resp.status_code == 200
+    order = Order.objects.get(order_number=order_number)
+    assert order.status == OrderStatus.PAID
+    assert order.payment_status == PaymentStatus.PAID
+
+    # Duplicate webhook delivery is idempotent
+    dup_resp = api_client.post(
+        reverse("stripe-webhook"),
+        data=raw_body,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE=valid_sig,
+    )
+    assert dup_resp.status_code == 200
+    assert order.status_history.count() == 2
+
+
+def test_order_idor_and_cancel_restores_stock_once(
+    api_client, shopper, other_shopper, stocked_variant
+):
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=2)
+
+    order_resp = api_client.post(
+        reverse("order-list-create"),
+        {
+            "shipping_address": SAMPLE_SHIPPING,
+            "payment_provider": PaymentProvider.SANDBOX_SIMULATOR,
+        },
+        format="json",
+    )
+    order_number = order_resp.json()["order_number"]
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    # Other user cannot inspect or cancel
+    api_client.force_authenticate(user=other_shopper)
+    assert (
+        api_client.get(reverse("order-detail", kwargs={"order_number": order_number})).status_code
+        == 404
+    )
+    assert (
+        api_client.post(reverse("order-cancel", kwargs={"order_number": order_number})).status_code
+        == 404
+    )
+
+    # Owner cancels -> stock restored atomically once
+    api_client.force_authenticate(user=shopper)
+    cancel1 = api_client.post(reverse("order-cancel", kwargs={"order_number": order_number}))
+    assert cancel1.status_code == 200
+    assert cancel1.json()["status"] == OrderStatus.CANCELLED
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
+
+    # Second cancel is idempotent and does not double-restock
+    cancel2 = api_client.post(reverse("order-cancel", kwargs={"order_number": order_number}))
+    assert cancel2.status_code == 200
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_checkout_prevents_stock_overselling():
+    cat = Category.objects.create(name="Concurrent", slug="concurrent")
+    prod = Product.objects.create(
+        category=cat,
+        name="Limited Edition",
+        slug="limited-edition",
+        description="Single unit test.",
+        base_price=Decimal("300.00"),
+    )
+    variant = ProductVariant.objects.create(
+        product=prod,
+        sku="LIM-01",
+        label="Unique",
+        price=Decimal("300.00"),
+        stock_qty=1,
+        is_default=True,
+    )
+    u1 = User.objects.create_user(
+        email="race1@example.com", password="StrongPassword!123", first_name="R1", last_name="User"
+    )
+    u2 = User.objects.create_user(
+        email="race2@example.com", password="StrongPassword!123", first_name="R2", last_name="User"
+    )
+    add_item_to_cart(user=u1, variant_id=variant.id, quantity=1)
+    add_item_to_cart(user=u2, variant_id=variant.id, quantity=1)
+
+    def attempt_checkout(user: User) -> str:
+        connections.close_all()
+        try:
+            order, _ = create_order_from_cart(
+                user=user,
+                shipping_data=SAMPLE_SHIPPING,
+                payment_provider=PaymentProvider.SANDBOX_SIMULATOR,
+            )
+            return f"OK:{order.order_number}"
+        except InsufficientStockError:
+            return "CONFLICT"
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt_checkout, [u1, u2]))
+
+    assert sorted(results)[0] == "CONFLICT"
+    assert sorted(results)[1].startswith("OK:")
+    variant.refresh_from_db()
+    assert variant.stock_qty == 0
+    assert Order.objects.count() == 1

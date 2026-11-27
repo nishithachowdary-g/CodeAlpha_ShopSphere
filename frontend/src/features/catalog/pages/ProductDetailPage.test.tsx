@@ -105,6 +105,7 @@ describe("ProductDetailPage", () => {
     await user.click(screen.getByRole("button", { name: /Add to Bag/i }));
 
     expect(await screen.findByRole("dialog", { name: /Shopping bag/i })).toBeInTheDocument();
-    expect(screen.getByText(/Estimated Subtotal/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Subtotal$/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Proceed to Checkout/i })).toBeInTheDocument();
   });
 });

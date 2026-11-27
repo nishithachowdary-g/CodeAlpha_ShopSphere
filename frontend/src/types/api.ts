@@ -120,3 +120,134 @@ export interface ApiErrorEnvelope {
     details?: Record<string, unknown>;
   };
 }
+
+export interface ServerCartItem {
+  id: string;
+  variant_id: string;
+  product_id: string;
+  product_slug: string;
+  product_name: string;
+  brand: string;
+  variant_label: string;
+  sku: string;
+  unit_price: string;
+  quantity: number;
+  line_total: string;
+  stock_qty: number;
+  is_available: boolean;
+  image_url: string | null;
+}
+
+export interface ServerCart {
+  id: string;
+  items: ServerCartItem[];
+  item_count: number;
+  subtotal: string;
+  has_stock_issues: boolean;
+  notices?: string[];
+}
+
+export interface ShippingAddressInput {
+  full_name: string;
+  phone: string;
+  line1: string;
+  line2?: string;
+  city: string;
+  state: string;
+  postal_code: string;
+  country: string;
+}
+
+export interface CheckoutPreview {
+  items: Array<{
+    variant_id: string;
+    product_name: string;
+    variant_label: string;
+    sku: string;
+    unit_price: string;
+    quantity: number;
+    line_total: string;
+  }>;
+  subtotal: string;
+  shipping_cost: string;
+  tax_amount: string;
+  total_amount: string;
+  free_shipping_threshold: string;
+  currency: string;
+  payment_options: {
+    sandbox_simulator_enabled: boolean;
+    stripe_test_configured: boolean;
+  };
+}
+
+export type OrderStatus =
+  | "PENDING_PAYMENT"
+  | "PAID"
+  | "PROCESSING"
+  | "SHIPPED"
+  | "DELIVERED"
+  | "CANCELLED"
+  | "REFUNDED";
+
+export type PaymentStatus = "UNPAID" | "PENDING" | "PAID" | "FAILED" | "REFUNDED";
+export type PaymentProvider = "stripe_sandbox" | "sandbox_simulator";
+export type TransactionStatus =
+  | "INITIATED"
+  | "REQUIRES_ACTION"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "CANCELLED";
+
+export interface OrderItem {
+  id: string;
+  product_name: string;
+  product_slug: string;
+  variant_label: string;
+  sku: string;
+  image_url_snapshot: string;
+  unit_price: string;
+  quantity: number;
+  line_total: string;
+}
+
+export interface PaymentTransaction {
+  id: string;
+  provider: PaymentProvider;
+  provider_reference: string;
+  client_secret: string;
+  amount: string;
+  currency: string;
+  status: TransactionStatus;
+  failure_reason: string;
+  created_at: string;
+}
+
+export interface OrderStatusHistoryItem {
+  id: string;
+  from_status: string;
+  to_status: string;
+  note: string;
+  created_at: string;
+}
+
+export interface OrderSummary {
+  id: string;
+  order_number: string;
+  status: OrderStatus;
+  payment_status: PaymentStatus;
+  subtotal: string;
+  shipping_cost: string;
+  tax_amount: string;
+  total_amount: string;
+  currency: string;
+  item_count: number;
+  created_at: string;
+}
+
+export interface OrderDetail extends OrderSummary {
+  shipping_snapshot: ShippingAddressInput;
+  items: OrderItem[];
+  transactions: PaymentTransaction[];
+  status_history: OrderStatusHistoryItem[];
+  updated_at: string;
+}

@@ -138,10 +138,18 @@ export function AccountPage() {
           <h1 className="mt-1 font-serif text-4xl text-ink">{user.full_name}</h1>
           <p className="mt-1 text-sm text-muted">{user.email}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void handleLogout()}>
-          <LogOut className="h-4 w-4" />
-          Sign Out
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link to="/orders" className={buttonClasses({ variant: "outline", size: "sm" })}>
+            Order History
+          </Link>
+          <Link to="/wishlist" className={buttonClasses({ variant: "outline", size: "sm" })}>
+            Wishlist
+          </Link>
+          <Button variant="outline" size="sm" onClick={() => void handleLogout()}>
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </Button>
+        </div>
       </div>
 
       <div className="mt-10 grid gap-10 lg:grid-cols-12">

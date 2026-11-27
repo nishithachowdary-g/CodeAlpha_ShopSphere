@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/features/auth/context/useAuth";
 import { ApiError } from "@/lib/apiClient";
@@ -7,6 +7,9 @@ import { ApiError } from "@/lib/apiClient";
 export function RegisterPage() {
   const { register } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const nextPath = searchParams.get("next");
+  const safeNext = nextPath && nextPath.startsWith("/") ? nextPath : "/account";
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -28,7 +31,7 @@ export function RegisterPage() {
         phone: phone.trim(),
         password,
       });
-      navigate("/account");
+      navigate(safeNext);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create account.");
     } finally {

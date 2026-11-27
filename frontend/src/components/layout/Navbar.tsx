@@ -1,9 +1,10 @@
-import { Menu, Search, ShoppingBag, User, X } from "lucide-react";
+import { Heart, Menu, Package, Search, ShoppingBag, User, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "@/features/auth/context/useAuth";
 import { useBag } from "@/features/bag/context/useBag";
+import { useWishlist } from "@/features/wishlist/context/useWishlist";
 
 const NAV_LINKS = [
   { label: "All Objects", to: "/products" },
@@ -16,6 +17,7 @@ const NAV_LINKS = [
 export function Navbar() {
   const { user } = useAuth();
   const { totalCount, openBag } = useBag();
+  const { items: wishlistItems } = useWishlist();
   const navigate = useNavigate();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -86,7 +88,7 @@ export function Navbar() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-1 sm:gap-2">
+        <div className="flex items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             aria-label="Search catalog"
@@ -98,9 +100,33 @@ export function Navbar() {
           </button>
 
           <Link
+            to="/wishlist"
+            aria-label={`Saved wishlist (${wishlistItems.length} items)`}
+            className="relative inline-flex h-10 items-center gap-1.5 rounded-sm px-2 text-xs font-medium text-ink transition-colors hover:bg-stone"
+          >
+            <Heart className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            {user && wishlistItems.length > 0 && (
+              <span className="tabular-nums text-[11px] text-bronze">
+                {wishlistItems.length}
+              </span>
+            )}
+          </Link>
+
+          {user && (
+            <Link
+              to="/orders"
+              aria-label="Order history"
+              className="hidden h-10 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium tracking-wide text-ink transition-colors hover:bg-stone sm:inline-flex"
+            >
+              <Package className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              <span className="hidden md:inline">Orders</span>
+            </Link>
+          )}
+
+          <Link
             to={user ? "/account" : "/login"}
             aria-label={user ? "Account profile" : "Sign in"}
-            className="inline-flex h-10 items-center gap-2 rounded-sm px-2.5 text-xs font-medium tracking-wide text-ink transition-colors hover:bg-stone"
+            className="inline-flex h-10 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium tracking-wide text-ink transition-colors hover:bg-stone"
           >
             <User className="h-[18px] w-[18px]" strokeWidth={1.75} />
             <span className="hidden sm:inline">{user ? user.first_name : "Account"}</span>
@@ -110,7 +136,7 @@ export function Navbar() {
             type="button"
             aria-label={`Open shopping bag (${totalCount} items)`}
             onClick={openBag}
-            className="relative inline-flex h-10 items-center gap-2 rounded-sm px-2.5 text-xs font-medium tracking-wide text-ink transition-colors hover:bg-stone cursor-pointer"
+            className="relative inline-flex h-10 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium tracking-wide text-ink transition-colors hover:bg-stone cursor-pointer"
           >
             <ShoppingBag className="h-[18px] w-[18px]" strokeWidth={1.75} />
             <span className="tabular-nums">{totalCount}</span>
@@ -180,6 +206,22 @@ export function Navbar() {
                   {item.label}
                 </Link>
               ))}
+              <Link
+                to="/wishlist"
+                onClick={() => setMobileMenuOpen(false)}
+                className="rounded-sm px-3 py-2.5 text-sm font-medium text-ink hover:bg-stone"
+              >
+                Saved Wishlist
+              </Link>
+              {user && (
+                <Link
+                  to="/orders"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-sm px-3 py-2.5 text-sm font-medium text-ink hover:bg-stone"
+                >
+                  Order History
+                </Link>
+              )}
               <Link
                 to={user ? "/account" : "/login"}
                 onClick={() => setMobileMenuOpen(false)}

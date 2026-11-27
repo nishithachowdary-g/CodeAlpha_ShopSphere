@@ -36,3 +36,5 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     }
 }
+
+PAYMENT_SANDBOX_MODE = config("PAYMENT_SANDBOX_MODE", default=True, cast=bool)

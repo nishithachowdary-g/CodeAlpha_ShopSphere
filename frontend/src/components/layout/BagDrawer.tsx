@@ -1,4 +1,4 @@
-import { Info, Minus, Plus, ShoppingBag, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Info, Minus, Plus, ShoppingBag, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect } from "react";
 import { Link } from "react-router-dom";
@@ -8,7 +8,22 @@ import { useBag } from "@/features/bag/context/useBag";
 import { formatPrice } from "@/lib/formatters";
 
 export function BagDrawer() {
-  const { items, isOpen, subtotal, closeBag, updateQuantity, removeItem, clearBag } = useBag();
+  const {
+    items,
+    isOpen,
+    isSyncing,
+    isAuthenticatedBag,
+    subtotal,
+    hasStockIssues,
+    notices,
+    errorMessage,
+    clearError,
+    dismissNotices,
+    closeBag,
+    updateQuantity,
+    removeItem,
+    clearBag,
+  } = useBag();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -22,7 +37,12 @@ export function BagDrawer() {
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Shopping bag">
+        <div
+          className="fixed inset-0 z-50 flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Shopping bag"
+        >
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -41,7 +61,13 @@ export function BagDrawer() {
             <div className="flex items-center justify-between border-b border-border px-6 py-4">
               <div>
                 <h2 className="font-serif text-2xl text-ink">Your Bag</h2>
-                <p className="text-xs text-muted">Saved locally on this device</p>
+                <p className="text-xs text-muted">
+                  {isAuthenticatedBag
+                    ? isSyncing
+                      ? "Syncing with your account..."
+                      : "Synced to your account"
+                    : "Guest bag — sign in at checkout to sync"}
+                </p>
               </div>
               <button
                 type="button"
@@ -54,6 +80,46 @@ export function BagDrawer() {
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-5">
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="mb-4 flex items-start justify-between gap-3 rounded-sm border border-[#A63A3A]/30 bg-[#A63A3A]/5 p-3 text-xs text-[#A63A3A]"
+                >
+                  <span>{errorMessage}</span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss bag error"
+                    onClick={clearError}
+                    className="shrink-0 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {notices.length > 0 && (
+                <div className="mb-4 rounded-sm border border-bronze/30 bg-bronze-soft p-3 text-xs text-ink">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-bronze" />
+                      <ul className="space-y-1">
+                        {notices.map((msg, idx) => (
+                          <li key={idx}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Dismiss merge notices"
+                      onClick={dismissNotices}
+                      className="shrink-0 text-muted hover:text-ink cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {items.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center text-center">
                   <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-stone text-muted">
@@ -61,7 +127,7 @@ export function BagDrawer() {
                   </div>
                   <p className="font-serif text-xl text-ink">Your bag is empty</p>
                   <p className="mt-1.5 max-w-xs text-sm text-muted">
-                    Explore the collection to select variants and save objects to your bag.
+                    Explore the collection to select editions and save objects to your bag.
                   </p>
                   <Link
                     to="/products"
@@ -74,7 +140,7 @@ export function BagDrawer() {
               ) : (
                 <ul className="divide-y divide-border">
                   {items.map((item) => (
-                    <li key={item.variantId} className="flex gap-4 py-4">
+                    <li key={item.id || item.variantId} className="flex gap-4 py-4">
                       <Link
                         to={`/products/${item.productSlug}`}
                         onClick={closeBag}
@@ -107,6 +173,12 @@ export function BagDrawer() {
                               {item.productName}
                             </Link>
                             <p className="text-xs text-muted">{item.variantLabel}</p>
+                            {!item.isAvailable && (
+                              <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#A63A3A]">
+                                <AlertTriangle className="h-3 w-3" />
+                                Only {item.maxStock} left in stock
+                              </p>
+                            )}
                           </div>
                           <p className="text-sm font-medium tabular-nums text-ink">
                             {formatPrice(item.unitPrice * item.quantity)}
@@ -118,8 +190,9 @@ export function BagDrawer() {
                             <button
                               type="button"
                               aria-label={`Decrease quantity of ${item.productName}`}
-                              onClick={() => updateQuantity(item.variantId, item.quantity - 1)}
-                              className="p-1.5 text-muted hover:text-ink cursor-pointer"
+                              disabled={isSyncing}
+                              onClick={() => void updateQuantity(item.id, item.quantity - 1)}
+                              className="p-1.5 text-muted hover:text-ink disabled:opacity-40 cursor-pointer"
                             >
                               <Minus className="h-3.5 w-3.5" />
                             </button>
@@ -129,8 +202,8 @@ export function BagDrawer() {
                             <button
                               type="button"
                               aria-label={`Increase quantity of ${item.productName}`}
-                              disabled={item.quantity >= item.maxStock}
-                              onClick={() => updateQuantity(item.variantId, item.quantity + 1)}
+                              disabled={isSyncing || item.quantity >= item.maxStock}
+                              onClick={() => void updateQuantity(item.id, item.quantity + 1)}
                               className="p-1.5 text-muted hover:text-ink disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                             >
                               <Plus className="h-3.5 w-3.5" />
@@ -140,7 +213,8 @@ export function BagDrawer() {
                           <button
                             type="button"
                             aria-label={`Remove ${item.productName}`}
-                            onClick={() => removeItem(item.variantId)}
+                            disabled={isSyncing}
+                            onClick={() => void removeItem(item.id)}
                             className="inline-flex items-center gap-1 text-xs text-muted hover:text-[#A63A3A] cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -156,29 +230,47 @@ export function BagDrawer() {
 
             {items.length > 0 && (
               <div className="border-t border-border bg-surface px-6 py-5">
-                <div className="mb-4 flex items-start gap-2.5 rounded-sm border border-bronze/25 bg-bronze-soft p-3 text-xs leading-relaxed text-ink">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-bronze" />
-                  <span>
-                    Local bag preview active. Server cart synchronization and checkout launch in Phase 3.
-                  </span>
-                </div>
+                {hasStockIssues && (
+                  <p className="mb-3 rounded-sm border border-[#A63A3A]/30 bg-[#A63A3A]/5 px-3 py-2 text-xs text-[#A63A3A]">
+                    Adjust item quantities to match current availability before checkout.
+                  </p>
+                )}
 
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted">Estimated Subtotal</span>
+                  <span className="text-muted">Subtotal</span>
                   <span className="font-semibold tabular-nums text-ink">{formatPrice(subtotal)}</span>
                 </div>
+                <p className="mt-1 text-[11px] text-muted">
+                  Complimentary shipping on orders over $250.00. Tax calculated at checkout.
+                </p>
 
                 <div className="mt-4 flex items-center justify-between gap-3">
-                  <Button variant="outline" size="sm" onClick={clearBag} className="w-full">
-                    Clear Bag
-                  </Button>
-                  <Link
-                    to="/products"
-                    onClick={closeBag}
-                    className={buttonClasses({ variant: "primary", size: "sm", className: "w-full" })}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isSyncing}
+                    onClick={() => void clearBag()}
                   >
-                    Continue Browsing
-                  </Link>
+                    Clear
+                  </Button>
+                  {hasStockIssues ? (
+                    <Button size="sm" disabled className="flex-1">
+                      Resolve Stock Issues
+                    </Button>
+                  ) : (
+                    <Link
+                      to="/checkout"
+                      onClick={closeBag}
+                      className={buttonClasses({
+                        variant: "primary",
+                        size: "sm",
+                        className: "flex-1",
+                      })}
+                    >
+                      Proceed to Checkout
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  )}
                 </div>
               </div>
             )}

@@ -57,3 +57,5 @@ STORAGES = {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
     },
 }
+
+PAYMENT_SANDBOX_MODE = False

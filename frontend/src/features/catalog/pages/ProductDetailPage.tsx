@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronRight, Minus, Plus, ShoppingBag, Star } from "lucide-react";
+import { Check, ChevronRight, Heart, Minus, Plus, ShoppingBag, Star } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { buttonClasses } from "@/components/ui/buttonStyles";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -9,6 +9,7 @@ import { ErrorFallback } from "@/components/ui/ErrorFallback";
 import { ProductDetailSkeleton } from "@/components/ui/Skeleton";
 import { useAuth } from "@/features/auth/context/useAuth";
 import { useBag } from "@/features/bag/context/useBag";
+import { useWishlist } from "@/features/wishlist/context/useWishlist";
 import {
   createProductReview,
   fetchProductDetail,
@@ -29,6 +30,9 @@ function ProductDetailContent({ slug }: { slug: string }) {
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const { addItem } = useBag();
+  const { isWishlisted, toggleWishlist } = useWishlist();
+  const navigate = useNavigate();
+  const location = useLocation();
 
   const [selectedVariantId, setSelectedVariantId] = useState<string>("");
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
@@ -132,9 +136,9 @@ function ProductDetailContent({ slug }: { slug: string }) {
   const currentImage = images[selectedImageIndex] ?? images[0] ?? null;
   const currentImageUrl = resolveMediaUrl(currentImage?.image);
 
-  const handleAddToBag = () => {
+  const handleAddToBag = async () => {
     if (!activeVariant || !isVariantInStock) return;
-    addItem(
+    await addItem(
       {
         variantId: activeVariant.id,
         productSlug: product.slug,
@@ -148,6 +152,15 @@ function ProductDetailContent({ slug }: { slug: string }) {
       },
       quantity,
     );
+  };
+
+  const savedInWishlist = isWishlisted(product.id);
+
+  const handleToggleWishlist = async () => {
+    const ok = await toggleWishlist(product.id);
+    if (!ok) {
+      navigate(`/login?next=${encodeURIComponent(location.pathname)}`);
+    }
   };
 
   const handleReviewSubmit = (event: FormEvent) => {
@@ -353,16 +366,30 @@ function ProductDetailContent({ slug }: { slug: string }) {
             <Button
               size="lg"
               disabled={!isVariantInStock}
-              onClick={handleAddToBag}
+              onClick={() => void handleAddToBag()}
               className="h-12 flex-1"
             >
               <ShoppingBag className="h-4 w-4" />
               {isVariantInStock ? "Add to Bag" : "Out of Stock"}
             </Button>
+
+            <button
+              type="button"
+              aria-label={savedInWishlist ? "Remove from wishlist" : "Save to wishlist"}
+              aria-pressed={savedInWishlist}
+              onClick={() => void handleToggleWishlist()}
+              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-sm border border-border bg-surface text-ink hover:border-ink cursor-pointer"
+            >
+              <Heart
+                className={`h-4 w-4 ${savedInWishlist ? "fill-bronze text-bronze" : "text-ink"}`}
+              />
+            </button>
           </div>
 
           <p className="mt-2.5 text-[11px] text-muted">
-            Saves locally to your browser bag. Server cart sync &amp; checkout open in Phase 3.
+            {user
+              ? "Synced directly with your ShopSphere account bag."
+              : "Saved in your browser bag — sign in at checkout to sync & place your order."}
           </p>
 
           {/* Description */}
