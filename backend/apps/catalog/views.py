@@ -2,6 +2,7 @@
 
 import uuid
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import (
     Avg,
@@ -15,6 +16,7 @@ from django.db.models import (
     Sum,
 )
 from django.db.models.functions import Coalesce
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, status, viewsets
@@ -23,10 +25,14 @@ from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from apps.common.permissions import IsAdminRole
 from apps.common.services import record_audit_log
+from apps.common.throttles import CatalogBootstrapThrottle
 
+from .bootstrap import execute_catalog_bootstrap, verify_bootstrap_secret
 from .filters import ProductFilter
 from .models import Category, Product, ProductImage, ProductVariant, Review
 from .serializers import (
@@ -440,3 +446,22 @@ class AdminProductViewSet(viewsets.ModelViewSet):
             summary=f"Deleted image from '{product.name}'",
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CatalogBootstrapSeedView(APIView):
+    """Disabled-by-default one-time endpoint to seed empty production catalog cleanly."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAdminRole]
+    throttle_classes = [CatalogBootstrapThrottle]
+
+    def initial(self, request, *args, **kwargs):
+        if not getattr(settings, "CATALOG_BOOTSTRAP_ENABLED", False):
+            raise Http404
+        super().initial(request, *args, **kwargs)
+
+    @extend_schema(request=None, responses={201: dict}, tags=["Admin Catalog"])
+    def post(self, request) -> Response:
+        verify_bootstrap_secret(request.headers.get("X-Catalog-Bootstrap-Token", ""))
+        result = execute_catalog_bootstrap(actor=request.user)
+        return Response(result, status=status.HTTP_201_CREATED)

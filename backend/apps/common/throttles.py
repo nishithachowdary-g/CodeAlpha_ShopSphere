@@ -17,3 +17,7 @@ class RefreshRateThrottle(AnonRateThrottle):
 
 class CheckoutRateThrottle(UserRateThrottle):
     scope = "checkout_create"
+
+
+class CatalogBootstrapThrottle(UserRateThrottle):
+    scope = "catalog_bootstrap"

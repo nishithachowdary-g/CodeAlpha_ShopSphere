@@ -86,3 +86,5 @@ STORAGES = {
 
 SERVE_MEDIA = config("SERVE_MEDIA", default=False, cast=bool)
 PAYMENT_SANDBOX_MODE = False
+CATALOG_BOOTSTRAP_ENABLED = config("CATALOG_BOOTSTRAP_ENABLED", default=False, cast=bool)
+CATALOG_BOOTSTRAP_SECRET = config("CATALOG_BOOTSTRAP_SECRET", default="")

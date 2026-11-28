@@ -129,6 +129,7 @@ REST_FRAMEWORK = {
         "auth_register": "5/min",
         "auth_refresh": "30/min",
         "checkout_create": "20/min",
+        "catalog_bootstrap": "5/hour",
     },
 }
 
@@ -161,6 +162,10 @@ PAYMENT_SANDBOX_MODE = config("PAYMENT_SANDBOX_MODE", default=False, cast=bool)
 STRIPE_PUBLISHABLE_KEY = config("STRIPE_PUBLISHABLE_KEY", default="")
 STRIPE_SECRET_KEY = config("STRIPE_SECRET_KEY", default="")
 STRIPE_WEBHOOK_SECRET = config("STRIPE_WEBHOOK_SECRET", default="")
+
+# Disabled by default; temporary one-time catalog bootstrap endpoint requires opt-in + secret.
+CATALOG_BOOTSTRAP_ENABLED = config("CATALOG_BOOTSTRAP_ENABLED", default=False, cast=bool)
+CATALOG_BOOTSTRAP_SECRET = config("CATALOG_BOOTSTRAP_SECRET", default="")
 
 LOGGING = {
     "version": 1,

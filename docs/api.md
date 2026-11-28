@@ -55,6 +55,7 @@ Interactive OpenAPI / Swagger UI is served at `/api/v1/docs/` and the raw OpenAP
 | `GET` | `/api/v1/admin/stats/` | KPIs, daily `revenue_series`, `status_breakdown`, and `low_stock_alerts` (`days` or `start_date`/`end_date`) |
 | `GET` | `/api/v1/admin/audit-logs/` | Paginated admin audit trail (`AdminAuditLog`) |
 | `GET, POST, PATCH, DELETE` | `/api/v1/admin/categories/` | Category & subcategory management with `product_count` |
+| `POST` | `/api/v1/admin/catalog/bootstrap-seed/` | Disabled-by-default (`404` when off) dual-factor (`Admin JWT` + `X-Catalog-Bootstrap-Token`) one-time initial catalog bootstrap |
 | `GET, POST, PATCH, DELETE` | `/api/v1/admin/products/` | Admin product search & inventory filtering (`stock_status=in\|low\|out`) |
 | `POST, PATCH, DELETE` | `/api/v1/admin/products/{id}/variants/` | Variant & SKU stock management |
 | `POST, PATCH, DELETE` | `/api/v1/admin/products/{id}/images/` | Product image upload (`Pillow` validation), primary toggle, alt text, removal |

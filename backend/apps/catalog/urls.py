@@ -6,6 +6,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AdminCategoryViewSet,
     AdminProductViewSet,
+    CatalogBootstrapSeedView,
     CategoryListView,
     ProductDetailView,
     ProductListView,
@@ -30,6 +31,11 @@ urlpatterns = [
         "products/<slug:slug>/reviews/",
         ProductReviewListCreateView.as_view(),
         name="product-reviews",
+    ),
+    path(
+        "admin/catalog/bootstrap-seed/",
+        CatalogBootstrapSeedView.as_view(),
+        name="admin-catalog-bootstrap-seed",
     ),
     path("admin/", include(admin_router.urls)),
 ]

@@ -192,7 +192,8 @@ npm run build
 1. **Backend on Render:** Import this repo using [render.yaml](render.yaml). Set `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `DJANGO_SUPERUSER_EMAIL`, `DJANGO_SUPERUSER_PASSWORD`, and Stripe test keys (`sk_test_...`, `whsec_...`) in the Render dashboard.
    - *Free-tier caveat:* Render Free Web Services sleep after idle periods, free databases expire after their trial window unless upgraded, and ephemeral filesystems lose uploaded media across redeploys unless a Render Persistent Disk is mounted at `DJANGO_MEDIA_ROOT` (or S3/R2 storage is configured).
 2. **Frontend on Vercel:** Import `frontend/` as the root directory ([frontend/vercel.json](frontend/vercel.json) handles SPA rewrites and security headers), set `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api/v1`, and deploy.
-3. **CI/CD Gate:** Add `RENDER_DEPLOY_HOOK_URL` and `VERCEL_DEPLOY_HOOK_URL` secrets in GitHub to trigger deployments automatically only after [.github/workflows/ci.yml](.github/workflows/ci.yml) passes.
+3. **One-Time Production Catalog Seeding (Render Free / No Shell):** Because Render Free does not include shell access, use the gated one-time bootstrap runbook in [docs/render-catalog-bootstrap.md](docs/render-catalog-bootstrap.md).
+4. **CI/CD Gate:** Add `RENDER_DEPLOY_HOOK_URL` and `VERCEL_DEPLOY_HOOK_URL` secrets in GitHub to trigger deployments automatically only after [.github/workflows/ci.yml](.github/workflows/ci.yml) passes.
 
 ### Option B: Full-Stack Docker Compose (Nginx + Gunicorn + PostgreSQL 19)
 ```bash
