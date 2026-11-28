@@ -54,7 +54,5 @@ services:
         sync: false
       - key: DJANGO_SUPERUSER_PASSWORD
         sync: false
-      - key: CATALOG_BOOTSTRAP_ENABLED
-        value: "False"
       - key: CATALOG_BOOTSTRAP_SECRET
         sync: false
