@@ -1,5 +1,5 @@
 import { Heart, Star } from "lucide-react";
-import type { MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useWishlist } from "@/features/wishlist/context/useWishlist";
 import { formatPrice, resolveMediaUrl } from "@/lib/formatters";
@@ -12,6 +12,8 @@ export function ProductCard({ product }: { product: ProductListItem }) {
 
   const saved = isWishlisted(product.id);
   const imageUrl = resolveMediaUrl(product.primary_image?.image);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
+  const showImage = Boolean(imageUrl && failedImageUrl !== imageUrl);
   const hasDiscount =
     product.compare_at_price !== null &&
     Number.parseFloat(product.compare_at_price) > Number.parseFloat(product.base_price);
@@ -30,11 +32,12 @@ export function ProductCard({ product }: { product: ProductListItem }) {
     <article className="group flex flex-col">
       <div className="relative aspect-[3/4] overflow-hidden rounded-sm border border-border bg-stone">
         <Link to={`/products/${product.slug}`} className="block h-full w-full">
-          {imageUrl ? (
+          {showImage && imageUrl ? (
             <img
               src={imageUrl}
               alt={product.primary_image?.alt_text || product.name}
               loading="lazy"
+              onError={() => setFailedImageUrl(imageUrl)}
               className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
             />
           ) : (

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { vi } from "vitest";
@@ -107,5 +107,74 @@ describe("ProductDetailPage", () => {
     expect(await screen.findByRole("dialog", { name: /Shopping bag/i })).toBeInTheDocument();
     expect(screen.getByText(/^Subtotal$/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Proceed to Checkout/i })).toBeInTheDocument();
+  });
+
+  it("renders styled placeholder when gallery image fails to load", async () => {
+    vi.mocked(catalogApi.fetchProductDetail).mockResolvedValueOnce({
+      id: "p2",
+      name: "Solis Anodized Desk Lamp",
+      slug: "solis-anodized-desk-lamp",
+      subtitle: "Machined aluminum task luminaire",
+      brand: "Atelier Lumina",
+      category: { id: "cat-l", name: "Lighting", slug: "lighting" },
+      base_price: "249.00",
+      compare_at_price: null,
+      primary_image: {
+        id: "img-1",
+        image: "https://api.example.com/media/products/2026/11/solis-anodized-desk-lamp.webp",
+        alt_text: "Solis Studio",
+        is_primary: true,
+        sort_order: 0,
+      },
+      total_stock: 10,
+      in_stock: true,
+      average_rating: null,
+      review_count: 0,
+      is_featured: true,
+      description: "Machined aluminum luminaire.",
+      created_at: "2026-11-27T12:00:00Z",
+      images: [
+        {
+          id: "img-1",
+          image: "https://api.example.com/media/products/2026/11/solis-anodized-desk-lamp.webp",
+          alt_text: "Solis Studio",
+          is_primary: true,
+          sort_order: 0,
+        },
+      ],
+      variants: [
+        {
+          id: "v-sol",
+          sku: "LUM-SOL-BLK",
+          label: "Obsidian Matte",
+          attributes: {},
+          price: "249.00",
+          stock_qty: 10,
+          in_stock: true,
+          is_default: true,
+        },
+      ],
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AuthProvider>
+          <BagProvider>
+            <MemoryRouter initialEntries={["/products/solis-anodized-desk-lamp"]}>
+              <Routes>
+                <Route path="/products/:slug" element={<ProductDetailPage />} />
+              </Routes>
+            </MemoryRouter>
+          </BagProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    const img = await screen.findByRole("img", { name: "Solis Studio" });
+    fireEvent.error(img);
+
+    expect(screen.queryByRole("img", { name: "Solis Studio" })).not.toBeInTheDocument();
+    expect(screen.getByText("No studio photograph uploaded yet")).toBeInTheDocument();
   });
 });

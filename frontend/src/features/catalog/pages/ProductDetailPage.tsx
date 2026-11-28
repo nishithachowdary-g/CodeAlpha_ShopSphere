@@ -36,6 +36,7 @@ function ProductDetailContent({ slug }: { slug: string }) {
 
   const [selectedVariantId, setSelectedVariantId] = useState<string>("");
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
+  const [failedImageUrls, setFailedImageUrls] = useState<Record<string, true>>({});
   const [quantity, setQuantity] = useState(1);
 
   const [reviewRating, setReviewRating] = useState(5);
@@ -203,10 +204,13 @@ function ProductDetailContent({ slug }: { slug: string }) {
         {/* Image Gallery */}
         <div className="lg:col-span-7">
           <div className="aspect-[3/4] overflow-hidden rounded-sm border border-border bg-stone">
-            {currentImageUrl ? (
+            {currentImageUrl && !failedImageUrls[currentImageUrl] ? (
               <img
                 src={currentImageUrl}
                 alt={currentImage?.alt_text || product.name}
+                onError={() =>
+                  setFailedImageUrls((prev) => ({ ...prev, [currentImageUrl]: true }))
+                }
                 className="h-full w-full object-cover"
               />
             ) : (
@@ -231,12 +235,19 @@ function ProductDetailContent({ slug }: { slug: string }) {
                         : "border-border hover:border-ink"
                     }`}
                   >
-                    {thumbUrl && (
+                    {thumbUrl && !failedImageUrls[thumbUrl] ? (
                       <img
                         src={thumbUrl}
                         alt={img.alt_text || `${product.name} view ${idx + 1}`}
+                        onError={() =>
+                          setFailedImageUrls((prev) => ({ ...prev, [thumbUrl]: true }))
+                        }
                         className="h-full w-full object-cover"
                       />
+                    ) : (
+                      <span className="flex h-full w-full items-center justify-center bg-stone text-[10px] text-muted">
+                        View {idx + 1}
+                      </span>
                     )}
                   </button>
                 );

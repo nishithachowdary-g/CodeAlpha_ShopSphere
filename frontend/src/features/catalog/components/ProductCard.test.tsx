@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { ProductCard } from "@/features/catalog/components/ProductCard";
 import type { ProductListItem } from "@/types/api";
@@ -50,5 +50,19 @@ describe("ProductCard", () => {
     );
 
     expect(screen.getByText("Sold Out")).toBeInTheDocument();
+  });
+
+  it("replaces broken product image with styled placeholder on image load error", () => {
+    render(
+      <MemoryRouter>
+        <ProductCard product={baseProduct} />
+      </MemoryRouter>,
+    );
+
+    const img = screen.getByRole("img", { name: "Solis Desk Lamp" });
+    fireEvent.error(img);
+
+    expect(screen.queryByRole("img", { name: "Solis Desk Lamp" })).not.toBeInTheDocument();
+    expect(screen.getAllByText("Solis Anodized Desk Lamp")).toHaveLength(2);
   });
 });
