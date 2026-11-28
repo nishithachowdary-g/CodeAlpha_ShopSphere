@@ -77,6 +77,8 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
             "currency",
             "status",
             "failure_reason",
+            "refund_reference",
+            "refunded_at",
             "created_at",
         ]
         read_only_fields = fields
@@ -104,6 +106,7 @@ class OrderListSerializer(serializers.ModelSerializer):
             "tax_amount",
             "total_amount",
             "currency",
+            "stock_restored",
             "item_count",
             "created_at",
         ]

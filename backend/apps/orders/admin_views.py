@@ -10,7 +10,6 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
-from apps.catalog.models import ProductVariant
 from apps.common.permissions import IsAdminRole
 from apps.common.services import record_audit_log
 
@@ -22,7 +21,9 @@ from .models import (
     PaymentTransaction,
     TransactionStatus,
 )
+from .payments import execute_confirmed_refund
 from .serializers import OrderDetailSerializer, OrderListSerializer
+from .stock import restore_order_stock_once
 
 ALLOWED_ADMIN_TRANSITIONS: dict[str, set[str]] = {
     OrderStatus.PENDING_PAYMENT: {OrderStatus.CANCELLED},
@@ -30,15 +31,13 @@ ALLOWED_ADMIN_TRANSITIONS: dict[str, set[str]] = {
         OrderStatus.PROCESSING,
         OrderStatus.SHIPPED,
         OrderStatus.CANCELLED,
-        OrderStatus.REFUNDED,
     },
     OrderStatus.PROCESSING: {
         OrderStatus.SHIPPED,
         OrderStatus.CANCELLED,
-        OrderStatus.REFUNDED,
     },
     OrderStatus.SHIPPED: {OrderStatus.DELIVERED},
-    OrderStatus.DELIVERED: {OrderStatus.REFUNDED},
+    OrderStatus.DELIVERED: set(),
     OrderStatus.CANCELLED: set(),
     OrderStatus.REFUNDED: set(),
 }
@@ -73,6 +72,11 @@ class AdminOrderStatusUpdateSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
 
+class AdminOrderRefundSerializer(serializers.Serializer):
+    note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    restore_stock = serializers.BooleanField(default=True)
+
+
 @transaction.atomic
 def transition_order_status_by_admin(
     *, order: Order, actor, next_status: str, note: str = ""
@@ -81,6 +85,16 @@ def transition_order_status_by_admin(
     locked = Order.objects.select_for_update().get(id=order.id)
     if next_status == locked.status:
         return locked
+
+    if next_status == OrderStatus.REFUNDED:
+        raise ValidationError(
+            {
+                "status": (
+                    "Orders cannot be marked REFUNDED directly without payment gateway "
+                    "confirmation. Use the verified refund endpoint or Stripe webhook."
+                )
+            }
+        )
 
     allowed = ALLOWED_ADMIN_TRANSITIONS.get(locked.status, set())
     if next_status not in allowed:
@@ -94,26 +108,19 @@ def transition_order_status_by_admin(
         )
 
     prev_status = locked.status
-    if next_status in {OrderStatus.CANCELLED, OrderStatus.REFUNDED} and prev_status not in {
-        OrderStatus.CANCELLED,
-        OrderStatus.REFUNDED,
-    }:
-        items = list(locked.items.filter(variant__isnull=False).order_by("variant_id"))
-        variant_ids = sorted({item.variant_id for item in items if item.variant_id})
-        locked_variants = {
-            v.id: v
-            for v in ProductVariant.objects.select_for_update()
-            .filter(id__in=variant_ids)
-            .order_by("id")
-        }
-        for item in items:
-            variant = locked_variants.get(item.variant_id)
-            if variant is not None:
-                variant.stock_qty += item.quantity
-                variant.save(update_fields=["stock_qty", "updated_at"])
+    if next_status == OrderStatus.CANCELLED and prev_status != OrderStatus.CANCELLED:
+        if locked.payment_status == PaymentStatus.PAID:
+            _, refund_outcome, _ = execute_confirmed_refund(
+                order=locked,
+                reason=note.strip() or "Admin order cancellation",
+            )
+            locked.payment_status = (
+                PaymentStatus.REFUNDED
+                if refund_outcome == "succeeded"
+                else PaymentStatus.REFUND_PENDING
+            )
 
-        if locked.payment_status == PaymentStatus.PAID or next_status == OrderStatus.REFUNDED:
-            locked.payment_status = PaymentStatus.REFUNDED
+        restore_order_stock_once(locked)
 
         PaymentTransaction.objects.filter(
             order=locked,
@@ -137,6 +144,71 @@ def transition_order_status_by_admin(
         target_id=locked.order_number,
         summary=f"Order {locked.order_number}: {prev_status} -> {next_status}",
         metadata={"from_status": prev_status, "to_status": next_status, "note": note.strip()},
+    )
+    return locked
+
+
+@transaction.atomic
+def refund_order_by_admin(
+    *, order: Order, actor, note: str = "", restore_stock: bool = True
+) -> Order:
+    """Issue a gateway-verified refund for a paid order with single-execution stock restoration."""
+    locked = Order.objects.select_for_update().get(id=order.id)
+    if locked.status == OrderStatus.REFUNDED and locked.payment_status == PaymentStatus.REFUNDED:
+        return locked
+
+    if locked.payment_status not in {PaymentStatus.PAID, PaymentStatus.REFUND_PENDING}:
+        raise ValidationError(
+            {"payment": "Only orders with confirmed payment can be refunded."}
+        )
+    if locked.status not in {
+        OrderStatus.PAID,
+        OrderStatus.PROCESSING,
+        OrderStatus.DELIVERED,
+        OrderStatus.CANCELLED,
+    }:
+        raise ValidationError({"status": f"Order in status {locked.status} cannot be refunded."})
+
+    _, refund_outcome, refund_ref = execute_confirmed_refund(
+        order=locked,
+        reason=note.strip() or "Admin verified refund",
+    )
+    prev_status = locked.status
+    if refund_outcome == "succeeded":
+        locked.payment_status = PaymentStatus.REFUNDED
+        if locked.status != OrderStatus.CANCELLED:
+            locked.status = OrderStatus.REFUNDED
+    else:
+        locked.payment_status = PaymentStatus.REFUND_PENDING
+
+    locked.save(update_fields=["status", "payment_status", "updated_at"])
+
+    restored_now = False
+    if restore_stock:
+        restored_now = restore_order_stock_once(locked)
+
+    OrderStatusHistory.objects.create(
+        order=locked,
+        from_status=prev_status,
+        to_status=locked.status,
+        changed_by=actor,
+        note=(
+            note.strip()
+            or f"Verified refund ({refund_outcome}, ref: {refund_ref or 'pending'})."
+        )[:255],
+    )
+    record_audit_log(
+        actor=actor,
+        action="ORDER_REFUNDED",
+        target_type="Order",
+        target_id=locked.order_number,
+        summary=f"Order {locked.order_number} refund {refund_outcome} ({refund_ref})",
+        metadata={
+            "refund_outcome": refund_outcome,
+            "refund_reference": refund_ref,
+            "stock_restored_now": restored_now,
+            "note": note.strip(),
+        },
     )
     return locked
 
@@ -207,6 +279,30 @@ class AdminOrderViewSet(
             actor=request.user,
             next_status=serializer.validated_data["status"],
             note=serializer.validated_data.get("note", ""),
+        )
+        fresh = (
+            Order.objects.select_related("user")
+            .prefetch_related("items", "transactions", "status_history")
+            .get(id=updated.id)
+        )
+        return Response(AdminOrderDetailSerializer(fresh).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        request=AdminOrderRefundSerializer,
+        responses={200: AdminOrderDetailSerializer},
+        tags=["Admin Orders"],
+    )
+    @action(detail=True, methods=["post"], url_path="refund")
+    def refund(self, request, order_number=None) -> Response:
+        order = get_object_or_404(Order, order_number=order_number)
+        serializer = AdminOrderRefundSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        updated = refund_order_by_admin(
+            order=order,
+            actor=request.user,
+            note=serializer.validated_data.get("note", ""),
+            restore_stock=serializer.validated_data.get("restore_stock", True),
         )
         fresh = (
             Order.objects.select_related("user")

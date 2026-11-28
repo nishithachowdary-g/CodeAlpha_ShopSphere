@@ -191,4 +191,83 @@ describe("CheckoutPage", () => {
     });
     expect(await screen.findByText("Order Confirmation Route")).toBeInTheDocument();
   });
+
+  it("hides sandbox simulator and blocks checkout when no payment provider is configured", async () => {
+    vi.mocked(bagApi.fetchServerCart).mockResolvedValue({
+      id: "cart-1",
+      item_count: 1,
+      subtotal: "249.00",
+      has_stock_issues: false,
+      items: [
+        {
+          id: "ci-1",
+          variant_id: "v-1",
+          product_id: "p-1",
+          product_slug: "solis-anodized-desk-lamp",
+          product_name: "Solis Anodized Desk Lamp",
+          brand: "Atelier Lumina",
+          variant_label: "Obsidian Matte",
+          sku: "LUM-SOL-BLK",
+          unit_price: "249.00",
+          quantity: 1,
+          line_total: "249.00",
+          stock_qty: 10,
+          is_available: true,
+          image_url: null,
+        },
+      ],
+    });
+    vi.mocked(authApi.fetchAddresses).mockResolvedValue([]);
+    vi.mocked(ordersApi.previewCheckout).mockResolvedValue({
+      items: [
+        {
+          variant_id: "v-1",
+          product_name: "Solis Anodized Desk Lamp",
+          variant_label: "Obsidian Matte",
+          sku: "LUM-SOL-BLK",
+          unit_price: "249.00",
+          quantity: 1,
+          line_total: "249.00",
+        },
+      ],
+      subtotal: "249.00",
+      shipping_cost: "18.00",
+      tax_amount: "19.92",
+      total_amount: "286.92",
+      free_shipping_threshold: "250.00",
+      currency: "USD",
+      payment_options: {
+        sandbox_simulator_enabled: false,
+        stripe_test_configured: false,
+      },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider
+          value={{
+            user: MOCK_USER,
+            isInitializing: false,
+            login: vi.fn(),
+            register: vi.fn(),
+            logout: vi.fn(),
+            refreshUser: vi.fn(),
+          }}
+        >
+          <BagProvider>
+            <MemoryRouter initialEntries={["/checkout"]}>
+              <CheckoutPage />
+            </MemoryRouter>
+          </BagProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText(/Online payments are currently unavailable/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Sandbox Payment Simulator/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Place Order/i })).toBeDisabled();
+  });
 });

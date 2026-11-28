@@ -189,14 +189,21 @@ export type OrderStatus =
   | "CANCELLED"
   | "REFUNDED";
 
-export type PaymentStatus = "UNPAID" | "PENDING" | "PAID" | "FAILED" | "REFUNDED";
+export type PaymentStatus =
+  | "UNPAID"
+  | "PENDING"
+  | "PAID"
+  | "FAILED"
+  | "REFUND_PENDING"
+  | "REFUNDED";
 export type PaymentProvider = "stripe_sandbox" | "sandbox_simulator";
 export type TransactionStatus =
   | "INITIATED"
   | "REQUIRES_ACTION"
   | "SUCCEEDED"
   | "FAILED"
-  | "CANCELLED";
+  | "CANCELLED"
+  | "REFUNDED";
 
 export interface OrderItem {
   id: string;
@@ -219,6 +226,8 @@ export interface PaymentTransaction {
   currency: string;
   status: TransactionStatus;
   failure_reason: string;
+  refund_reference?: string;
+  refunded_at?: string | null;
   created_at: string;
 }
 

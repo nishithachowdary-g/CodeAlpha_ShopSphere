@@ -141,12 +141,24 @@ def test_admin_variant_crud_inventory_filters_and_image_patch(
     orb = inventory_setup["orb"]
     v_out = inventory_setup["v_out"]
 
-    # Stock status filters
+    # Stock status & category slug/UUID filters + exact non-doubled total_stock on search
     out_resp = api_client.get(reverse("admin-product-list"), {"stock_status": "out"})
     assert [p["slug"] for p in out_resp.json()["results"]] == ["halo-orb"]
 
-    low_resp = api_client.get(reverse("admin-product-list"), {"stock_status": "in"})
+    low_resp = api_client.get(reverse("admin-product-list"), {"stock_status": "low"})
     assert [p["slug"] for p in low_resp.json()["results"]] == ["solis-lamp"]
+    assert low_resp.json()["results"][0]["total_stock"] == 13
+
+    in_resp = api_client.get(reverse("admin-product-list"), {"stock_status": "in"})
+    assert [p["slug"] for p in in_resp.json()["results"]] == ["solis-lamp"]
+
+    cat_slug_resp = api_client.get(reverse("admin-product-list"), {"category": "lighting"})
+    assert cat_slug_resp.status_code == 200
+    assert cat_slug_resp.json()["count"] == 2
+
+    search_resp = api_client.get(reverse("admin-product-list"), {"search": "Solis"})
+    assert search_resp.status_code == 200
+    assert search_resp.json()["results"][0]["total_stock"] == 13
 
     # Create a new variant and update its stock
     v_create = api_client.post(
@@ -223,9 +235,12 @@ def test_admin_order_transitions_validation_and_restock_on_cancel(
     api_client.force_authenticate(user=admin_user)
     status_url = reverse("admin-order-update-status", kwargs={"order_number": order.order_number})
 
-    # Cannot jump PENDING_PAYMENT -> SHIPPED or PAID directly via admin status API
+    # Cannot jump PENDING_PAYMENT -> SHIPPED, PAID, or blind REFUNDED directly via admin status API
     assert api_client.patch(status_url, {"status": "SHIPPED"}, format="json").status_code == 400
     assert api_client.patch(status_url, {"status": "PAID"}, format="json").status_code == 400
+    blind_refund = api_client.patch(status_url, {"status": "REFUNDED"}, format="json")
+    assert blind_refund.status_code == 400
+    assert "without payment gateway confirmation" in blind_refund.json()["error"]["message"].lower()
 
     # Complete payment legitimately via sandbox simulator
     process_sandbox_payment(user=customer_user, transaction_id=tx.id, action="succeed")

@@ -51,7 +51,10 @@ export function OrderDetailPage() {
   });
 
   const retryMutation = useMutation({
-    mutationFn: () => retryOrderPayment(orderNumber, "sandbox_simulator"),
+    mutationFn: () => {
+      const latestProvider = orderQuery.data?.transactions[0]?.provider ?? "stripe_sandbox";
+      return retryOrderPayment(orderNumber, latestProvider);
+    },
     onSuccess: syncUpdatedOrder,
     onError: (err) => {
       setActionError(err instanceof ApiError ? err.message : "Could not retry payment.");
@@ -154,6 +157,31 @@ export function OrderDetailPage() {
               <p className="mt-1 text-xs text-muted">
                 Your payment of {formatPrice(order.total_amount)} was verified on the server.
                 Inventory has been reserved and your order is ready for fulfillment.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {order.payment_status === "REFUNDED" && (
+          <div className="mb-3 flex items-start gap-3 rounded-sm border border-[#1E6B47]/30 bg-[#1E6B47]/[0.05] p-5">
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#1E6B47]" />
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Refund Confirmed</h2>
+              <p className="mt-1 text-xs text-muted">
+                Your payment has been refunded via the payment gateway
+                {latestTx?.refund_reference ? ` (Ref: ${latestTx.refund_reference})` : ""}.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {order.payment_status === "REFUND_PENDING" && (
+          <div className="mb-3 flex items-start gap-3 rounded-sm border border-bronze/35 bg-bronze-soft p-5">
+            <Clock className="mt-0.5 h-5 w-5 shrink-0 text-bronze" />
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Refund Pending Confirmation</h2>
+              <p className="mt-1 text-xs text-muted">
+                A refund request was submitted and awaits final gateway confirmation.
               </p>
             </div>
           </div>

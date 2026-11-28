@@ -27,6 +27,7 @@ class PaymentStatus(models.TextChoices):
     PENDING = "PENDING", "Pending"
     PAID = "PAID", "Paid"
     FAILED = "FAILED", "Failed"
+    REFUND_PENDING = "REFUND_PENDING", "Refund Pending"
     REFUNDED = "REFUNDED", "Refunded"
 
 
@@ -41,6 +42,7 @@ class TransactionStatus(models.TextChoices):
     SUCCEEDED = "SUCCEEDED", "Succeeded"
     FAILED = "FAILED", "Failed"
     CANCELLED = "CANCELLED", "Cancelled"
+    REFUNDED = "REFUNDED", "Refunded"
 
 
 def generate_order_number() -> str:
@@ -89,6 +91,8 @@ class Order(TimeStampedUUIDModel):
         max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal("0.00"))]
     )
     currency = models.CharField(max_length=3, default="USD")
+    stock_restored = models.BooleanField(default=False)
+    stock_restored_at = models.DateTimeField(null=True, blank=True)
     # Nullable so PostgreSQL partial unique index (idempotency_key IS NOT NULL) allows multiple
     # orders without an Idempotency-Key header.
     idempotency_key = models.CharField(max_length=128, null=True, blank=True)  # noqa: DJ001
@@ -160,6 +164,8 @@ class PaymentTransaction(TimeStampedUUIDModel):
     )
     idempotency_key = models.CharField(max_length=128, blank=True)
     failure_reason = models.CharField(max_length=255, blank=True)
+    refund_reference = models.CharField(max_length=128, blank=True, db_index=True)
+    refunded_at = models.DateTimeField(null=True, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
 
     class Meta:

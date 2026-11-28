@@ -1,5 +1,7 @@
 """Production settings for ShopSphere."""
 
+from urllib.parse import unquote, urlparse
+
 from decouple import Csv
 from django.core.exceptions import ImproperlyConfigured
 
@@ -23,18 +25,34 @@ if not SECRET_KEY or SECRET_KEY.startswith("unsafe-") or len(SECRET_KEY) < 32:
 
 ALLOWED_HOSTS = config("DJANGO_ALLOWED_HOSTS", cast=Csv())
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": config("DB_NAME"),
-        "USER": config("DB_USER"),
-        "PASSWORD": config("DB_PASSWORD"),
-        "HOST": config("DB_HOST"),
-        "PORT": config("DB_PORT", default="5432"),
-        "CONN_MAX_AGE": 60,
-        "OPTIONS": {"sslmode": config("DB_SSLMODE", default="require")},
+_database_url = config("DATABASE_URL", default="")
+if _database_url:
+    _parsed = urlparse(_database_url)
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": _parsed.path.lstrip("/"),
+            "USER": unquote(_parsed.username or ""),
+            "PASSWORD": unquote(_parsed.password or ""),
+            "HOST": _parsed.hostname or "",
+            "PORT": str(_parsed.port or 5432),
+            "CONN_MAX_AGE": 60,
+            "OPTIONS": {"sslmode": config("DB_SSLMODE", default="require")},
+        }
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": config("DB_NAME"),
+            "USER": config("DB_USER"),
+            "PASSWORD": config("DB_PASSWORD"),
+            "HOST": config("DB_HOST"),
+            "PORT": config("DB_PORT", default="5432"),
+            "CONN_MAX_AGE": 60,
+            "OPTIONS": {"sslmode": config("DB_SSLMODE", default="require")},
+        }
+    }
 
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOWED_ORIGINS = config("CORS_ALLOWED_ORIGINS", cast=Csv())
@@ -43,6 +61,7 @@ if "*" in CORS_ALLOWED_ORIGINS:
     raise ImproperlyConfigured("Wildcard '*' is not allowed in CORS_ALLOWED_ORIGINS.")
 
 AUTH_COOKIE_SECURE = True
+AUTH_COOKIE_SAMESITE = config("COOKIE_SAMESITE", default="None")
 SESSION_COOKIE_SECURE = True
 SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SECURE = True
@@ -65,4 +84,5 @@ STORAGES = {
     },
 }
 
+SERVE_MEDIA = config("SERVE_MEDIA", default=False, cast=bool)
 PAYMENT_SANDBOX_MODE = False

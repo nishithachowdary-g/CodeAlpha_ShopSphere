@@ -342,6 +342,16 @@ export function updateAdminOrderStatus(
   );
 }
 
+export function refundAdminOrder(
+  orderNumber: string,
+  payload: { note?: string; restore_stock?: boolean } = {},
+): Promise<AdminOrderDetail> {
+  return apiRequest<AdminOrderDetail>(
+    `/admin/orders/${encodeURIComponent(orderNumber)}/refund/`,
+    { method: "POST", body: payload },
+  );
+}
+
 export function fetchAdminUsers(params: {
   search?: string;
   role?: string;

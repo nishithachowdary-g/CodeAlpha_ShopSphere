@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.pem
 *.key
 
@@ -22,6 +23,7 @@ htmlcov/
 db.sqlite3
 backend/staticfiles/
 backend/media/
+backend/.test_media/
 
 # Node / Frontend
 node_modules/

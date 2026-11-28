@@ -7,6 +7,7 @@ import stripe
 from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -19,6 +20,7 @@ from .models import (
     PaymentTransaction,
     TransactionStatus,
 )
+from .stock import restore_order_stock_once
 
 
 class PaymentConfigurationError(APIException):
@@ -221,13 +223,13 @@ def handle_stripe_webhook(*, payload: bytes, sig_header: str) -> dict:
     event_dict = event.to_dict() if hasattr(event, "to_dict") else dict(event)
     event_type = event_dict.get("type", "")
     data_object = event_dict.get("data", {}).get("object", {})
-    intent_id = data_object.get("id")
-    if not intent_id:
+    lookup_intent_id = data_object.get("payment_intent") or data_object.get("id")
+    if not lookup_intent_id:
         return {"received": True, "processed": False}
 
     tx = (
         PaymentTransaction.objects.select_for_update()
-        .filter(provider=PaymentProvider.STRIPE_SANDBOX, provider_reference=intent_id)
+        .filter(provider=PaymentProvider.STRIPE_SANDBOX, provider_reference=lookup_intent_id)
         .first()
     )
     if tx is None:
@@ -246,4 +248,149 @@ def handle_stripe_webhook(*, payload: bytes, sig_header: str) -> dict:
         _mark_transaction_failed(tx, reason=reason)
         return {"received": True, "processed": True, "status": "FAILED"}
 
+    if event_type in {"charge.refunded", "refund.updated"}:
+        refund_id = ""
+        refund_succeeded = False
+        if event_type == "charge.refunded":
+            refunds_list = (data_object.get("refunds") or {}).get("data") or []
+            latest_refund = refunds_list[0] if refunds_list else {}
+            refund_id = latest_refund.get("id") or data_object.get("id") or ""
+            refund_succeeded = bool(
+                data_object.get("refunded") or (data_object.get("amount_refunded") or 0) > 0
+            )
+        else:
+            refund_id = data_object.get("id") or ""
+            refund_succeeded = data_object.get("status") == "succeeded"
+
+        if refund_succeeded:
+            _apply_confirmed_refund(
+                tx=tx,
+                refund_reference=refund_id,
+                note=f"Stripe webhook refund verified ({event_dict.get('id', 'evt')}).",
+                restore_stock=True,
+            )
+            return {"received": True, "processed": True, "status": "REFUNDED"}
+
     return {"received": True, "processed": False}
+
+
+def _apply_confirmed_refund(
+    *,
+    tx: PaymentTransaction,
+    refund_reference: str,
+    actor=None,
+    note: str,
+    restore_stock: bool = True,
+) -> Order:
+    """Idempotently mark transaction/order refunded and restore stock at most once."""
+    order = Order.objects.select_for_update().get(id=tx.order_id)
+    now = timezone.now()
+
+    if tx.status != TransactionStatus.REFUNDED:
+        tx.status = TransactionStatus.REFUNDED
+    if refund_reference and not tx.refund_reference:
+        tx.refund_reference = refund_reference[:128]
+    if tx.refunded_at is None:
+        tx.refunded_at = now
+    tx.save(update_fields=["status", "refund_reference", "refunded_at", "updated_at"])
+
+    prev_status = order.status
+    order.payment_status = PaymentStatus.REFUNDED
+    if order.status != OrderStatus.CANCELLED:
+        order.status = OrderStatus.REFUNDED
+    order.save(update_fields=["payment_status", "status", "updated_at"])
+
+    if restore_stock:
+        restore_order_stock_once(order)
+
+    if prev_status != order.status:
+        OrderStatusHistory.objects.create(
+            order=order,
+            from_status=prev_status,
+            to_status=order.status,
+            changed_by=actor,
+            note=note[:255],
+        )
+    return order
+
+
+def execute_confirmed_refund(
+    *,
+    order: Order,
+    reason: str = "",
+) -> tuple[PaymentTransaction, str, str]:
+    """Execute or validate a payment-gateway refund before allowing REFUNDED state.
+
+    Returns `(transaction, outcome, refund_reference)` where outcome is `"succeeded"` or
+    `"pending"`. Raises on unconfigured Stripe keys, disabled sandbox refunds, or unpaid orders.
+    """
+    if order.payment_status == PaymentStatus.REFUNDED:
+        refunded_tx = (
+            order.transactions.filter(status=TransactionStatus.REFUNDED).first()
+            or order.transactions.filter(status=TransactionStatus.SUCCEEDED).first()
+        )
+        if refunded_tx is not None and refunded_tx.refund_reference:
+            return refunded_tx, "succeeded", refunded_tx.refund_reference
+
+    tx = (
+        PaymentTransaction.objects.select_for_update()
+        .filter(order=order, status__in=[TransactionStatus.SUCCEEDED, TransactionStatus.REFUNDED])
+        .order_by("-created_at")
+        .first()
+    )
+    if tx is None:
+        raise ValidationError(
+            {"payment": "Cannot refund an order without a confirmed succeeded payment transaction."}
+        )
+
+    if tx.provider == PaymentProvider.SANDBOX_SIMULATOR:
+        if not getattr(settings, "PAYMENT_SANDBOX_MODE", False):
+            raise PaymentConfigurationError(
+                "Sandbox payment simulator refunds are disabled in production."
+            )
+        refund_ref = tx.refund_reference or f"re_sim_{uuid.uuid4().hex[:18]}"
+        tx.status = TransactionStatus.REFUNDED
+        tx.refund_reference = refund_ref
+        if tx.refunded_at is None:
+            tx.refunded_at = timezone.now()
+        tx.metadata = {**(tx.metadata or {}), "refund_reason": reason[:120]}
+        tx.save(
+            update_fields=["status", "refund_reference", "refunded_at", "metadata", "updated_at"]
+        )
+        return tx, "succeeded", refund_ref
+
+    if tx.provider == PaymentProvider.STRIPE_SANDBOX:
+        raw_key = getattr(settings, "STRIPE_SECRET_KEY", "") or ""
+        if raw_key.startswith("sk_live_"):
+            raise PaymentConfigurationError(
+                "Live Stripe keys are disabled. Configure Stripe test mode (sk_test_...)."
+            )
+        if not is_stripe_configured():
+            raise PaymentConfigurationError(
+                "Stripe test keys are not configured to process refunds for Stripe orders."
+            )
+
+        stripe.api_key = settings.STRIPE_SECRET_KEY
+        refund = stripe.Refund.create(
+            payment_intent=tx.provider_reference,
+            reason="requested_by_customer",
+            metadata={"order_id": str(order.id), "order_number": order.order_number},
+            idempotency_key=f"shopsphere-refund-{order.id}-{tx.id}",
+        )
+        refund_id = refund.get("id") or ""
+        refund_status = refund.get("status") or "pending"
+        if refund_status == "failed" or refund_status == "canceled":
+            raise ValidationError(
+                {"payment": f"Stripe rejected refund for intent {tx.provider_reference}."}
+            )
+        tx.refund_reference = refund_id
+        if refund_status == "succeeded":
+            tx.status = TransactionStatus.REFUNDED
+            tx.refunded_at = timezone.now()
+            tx.save(update_fields=["status", "refund_reference", "refunded_at", "updated_at"])
+            return tx, "succeeded", refund_id
+
+        tx.save(update_fields=["refund_reference", "updated_at"])
+        return tx, "pending", refund_id
+
+    raise ValidationError({"payment": "Unsupported payment provider for refund."})

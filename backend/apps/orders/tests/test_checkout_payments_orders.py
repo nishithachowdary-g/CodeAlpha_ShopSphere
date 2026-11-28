@@ -206,11 +206,26 @@ def test_sandbox_payment_flow_require_action_fail_retry_and_succeed(
     assert ok_resp.json()["payment_status"] == PaymentStatus.PAID
 
 
-@override_settings(PAYMENT_SANDBOX_MODE=False)
-def test_sandbox_simulator_blocked_when_disabled(api_client, shopper, stocked_variant):
+@override_settings(PAYMENT_SANDBOX_MODE=False, STRIPE_SECRET_KEY="", STRIPE_WEBHOOK_SECRET="")
+def test_sandbox_simulator_blocked_and_stripe_unconfigured_behavior(
+    api_client, shopper, stocked_variant
+):
     api_client.force_authenticate(user=shopper)
     add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
 
+    preview = api_client.post(reverse("checkout-preview"))
+    assert preview.status_code == 200
+    assert preview.json()["payment_options"] == {
+        "sandbox_simulator_enabled": False,
+        "stripe_test_configured": False,
+    }
+
+    ready = api_client.get(reverse("readiness-check"))
+    assert ready.status_code == 200
+    assert ready.json()["sandbox_mode"] is False
+    assert ready.json()["stripe_configured"] is False
+
+    # Sandbox checkout is blocked and stock must NOT be decremented
     resp = api_client.post(
         reverse("order-list-create"),
         {
@@ -221,6 +236,166 @@ def test_sandbox_simulator_blocked_when_disabled(api_client, shopper, stocked_va
     )
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "PAYMENT_NOT_CONFIGURED"
+
+    # Unconfigured Stripe checkout is blocked cleanly with stock untouched
+    stripe_resp = api_client.post(
+        reverse("order-list-create"),
+        {
+            "shipping_address": SAMPLE_SHIPPING,
+            "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+        },
+        format="json",
+    )
+    assert stripe_resp.status_code == 400
+    assert stripe_resp.json()["error"]["code"] == "PAYMENT_NOT_CONFIGURED"
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
+    assert Order.objects.count() == 0
+
+    # Sandbox confirmation endpoint also rejects in production mode
+    confirm_resp = api_client.post(
+        reverse("payment-sandbox-confirm"),
+        {"transaction_id": "00000000-0000-0000-0000-000000000001", "action": "succeed"},
+        format="json",
+    )
+    assert confirm_resp.status_code == 400
+    assert confirm_resp.json()["error"]["code"] == "PAYMENT_NOT_CONFIGURED"
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_paid_stripe_refund_confirmation_webhook_and_single_stock_restoration(
+    api_client, shopper, stocked_variant
+):
+    admin = User.objects.create_user(
+        email="ops@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=2)
+
+    with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
+        mock_create.return_value = {
+            "id": "pi_test_refund_01",
+            "client_secret": "pi_test_refund_01_secret",
+            "livemode": False,
+        }
+        order_resp = api_client.post(
+            reverse("order-list-create"),
+            {
+                "shipping_address": SAMPLE_SHIPPING,
+                "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+            },
+            format="json",
+        )
+        assert order_resp.status_code == 201
+    order_number = order_resp.json()["order_number"]
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    # Confirm payment via signed Stripe webhook
+    paid_payload = json.dumps(
+        {
+            "id": "evt_paid_1",
+            "type": "payment_intent.succeeded",
+            "data": {"object": {"id": "pi_test_refund_01"}},
+        }
+    ).encode("utf-8")
+    assert (
+        api_client.post(
+            reverse("stripe-webhook"),
+            data=paid_payload,
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=_stripe_signature_header(paid_payload, "whsec_test_mock_secret"),
+        ).status_code
+        == 200
+    )
+
+    # Admin CANNOT blindly mark REFUNDED via PATCH status
+    api_client.force_authenticate(user=admin)
+    blind_patch = api_client.patch(
+        reverse("admin-order-update-status", kwargs={"order_number": order_number}),
+        {"status": "REFUNDED"},
+        format="json",
+    )
+    assert blind_patch.status_code == 400
+
+    # If Stripe returns pending refund, order stays in REFUND_PENDING (not prematurely REFUNDED)
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = {"id": "re_test_pending_1", "status": "pending"}
+        refund_resp = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": order_number}),
+            {"note": "Approved return", "restore_stock": True},
+            format="json",
+        )
+        assert refund_resp.status_code == 200
+        assert refund_resp.json()["payment_status"] == PaymentStatus.REFUND_PENDING
+        assert refund_resp.json()["status"] == OrderStatus.PAID
+        assert refund_resp.json()["stock_restored"] is True
+        stocked_variant.refresh_from_db()
+        assert stocked_variant.stock_qty == 4
+
+    # Signed Stripe charge.refunded webhook transitions order -> REFUNDED without double-restocking
+    refunded_payload = json.dumps(
+        {
+            "id": "evt_refunded_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_test_1",
+                    "payment_intent": "pi_test_refund_01",
+                    "refunded": True,
+                    "amount_refunded": 43200,
+                    "refunds": {"data": [{"id": "re_test_pending_1", "status": "succeeded"}]},
+                }
+            },
+        }
+    ).encode("utf-8")
+    sig = _stripe_signature_header(refunded_payload, "whsec_test_mock_secret")
+    wh_resp = api_client.post(
+        reverse("stripe-webhook"),
+        data=refunded_payload,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE=sig,
+    )
+    assert wh_resp.status_code == 200
+    assert wh_resp.json()["status"] == "REFUNDED"
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4  # restored strictly once
+
+    order_obj = Order.objects.get(order_number=order_number)
+    assert order_obj.status == OrderStatus.REFUNDED
+    assert order_obj.payment_status == PaymentStatus.REFUNDED
+    assert order_obj.stock_restored is True
+    assert order_obj.transactions.first().refund_reference == "re_test_pending_1"
+
+    # Calling admin refund again or duplicating webhook does NOT double-restock
+    assert (
+        api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": order_number}),
+            {"restore_stock": True},
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.post(
+            reverse("stripe-webhook"),
+            data=refunded_payload,
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=sig,
+        ).status_code
+        == 200
+    )
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
 
 
 @override_settings(

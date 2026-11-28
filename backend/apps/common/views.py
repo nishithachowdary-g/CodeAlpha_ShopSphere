@@ -1,5 +1,6 @@
 """Health and readiness check endpoints."""
 
+from django.conf import settings
 from django.db import connections
 from django.db.migrations.executor import MigrationExecutor
 from django.db.utils import OperationalError
@@ -49,11 +50,19 @@ class ReadinessCheckView(APIView):
         except OperationalError:
             db_ok = False
 
+        stripe_key = getattr(settings, "STRIPE_SECRET_KEY", "") or ""
+        stripe_configured = bool(
+            stripe_key
+            and not stripe_key.endswith("replace_me")
+            and stripe_key.startswith("sk_test_")
+        )
         ready = db_ok and migrations_ok
         payload = {
             "status": "ready" if ready else "not_ready",
             "database": db_ok,
             "migrations_applied": migrations_ok,
+            "sandbox_mode": bool(getattr(settings, "PAYMENT_SANDBOX_MODE", False)),
+            "stripe_configured": stripe_configured,
         }
         return Response(
             payload,

@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import {
   fetchAdminOrderDetail,
   fetchAdminOrders,
+  refundAdminOrder,
   updateAdminOrderStatus,
 } from "@/features/admin/api/adminApi";
 import { ApiError } from "@/lib/apiClient";
@@ -172,6 +173,8 @@ function OrderInspectorPanel({
 }) {
   const [nextStatus, setNextStatus] = useState<string>("");
   const [note, setNote] = useState("");
+  const [refundNote, setRefundNote] = useState("");
+  const [restoreStockOnRefund, setRestoreStockOnRefund] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -188,6 +191,28 @@ function OrderInspectorPanel({
     onError: (err) => {
       setNotice(null);
       setError(err instanceof ApiError ? err.message : "Could not update order status.");
+    },
+  });
+
+  const refundMutation = useMutation({
+    mutationFn: ({ orderNumber }: { orderNumber: string }) =>
+      refundAdminOrder(orderNumber, {
+        note: refundNote.trim(),
+        restore_stock: restoreStockOnRefund,
+      }),
+    onSuccess: async (updated) => {
+      setRefundNote("");
+      setError(null);
+      setNotice(
+        updated.payment_status === "REFUNDED"
+          ? "Verified gateway refund completed."
+          : "Refund submitted and awaiting gateway webhook confirmation.",
+      );
+      await onUpdated();
+    },
+    onError: (err) => {
+      setNotice(null);
+      setError(err instanceof ApiError ? err.message : "Could not process refund.");
     },
   });
 
@@ -327,8 +352,49 @@ function OrderInspectorPanel({
               <p className="mt-0.5 font-mono text-[11px] text-muted">
                 {detail.transactions[0].provider_reference}
               </p>
+              {detail.transactions[0].refund_reference && (
+                <p className="mt-0.5 font-mono text-[11px] text-[#1E6B47]">
+                  Refund: {detail.transactions[0].refund_reference}
+                </p>
+              )}
             </div>
           )}
+
+          {(detail.payment_status === "PAID" || detail.payment_status === "REFUND_PENDING") &&
+            ["PAID", "PROCESSING", "DELIVERED", "CANCELLED"].includes(detail.status) && (
+              <div className="space-y-3 rounded-sm border border-bronze/35 bg-bronze-soft/50 p-4">
+                <p className="text-xs font-semibold tracking-[0.12em] uppercase text-ink">
+                  Verified Gateway Refund
+                </p>
+                <input
+                  type="text"
+                  aria-label="Refund reason note"
+                  value={refundNote}
+                  onChange={(e) => setRefundNote(e.target.value)}
+                  placeholder="Refund reason / audit note..."
+                  className="w-full rounded-sm border border-border bg-surface px-3 py-2 text-xs text-ink"
+                />
+                <label className="flex items-center gap-2 text-xs text-muted cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={restoreStockOnRefund}
+                    onChange={(e) => setRestoreStockOnRefund(e.target.checked)}
+                    className="accent-forest"
+                  />
+                  Restore item inventory once (if not yet restored)
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={refundMutation.isPending}
+                  onClick={() => refundMutation.mutate({ orderNumber: detail.order_number })}
+                  className="w-full"
+                >
+                  {refundMutation.isPending ? "Verifying Refund..." : "Issue Verified Refund"}
+                </Button>
+              </div>
+            )}
         </div>
       </div>
     </section>

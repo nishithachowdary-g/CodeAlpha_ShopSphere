@@ -54,8 +54,24 @@ export function CheckoutPage() {
     enabled: Boolean(user) && items.length > 0 && !isSyncing,
   });
 
+  const preview = previewQuery.data;
+  const sandboxEnabled = preview?.payment_options.sandbox_simulator_enabled ?? false;
+  const stripeConfigured = preview?.payment_options.stripe_test_configured ?? false;
+  const effectiveProvider: PaymentProvider | null =
+    paymentProvider === "sandbox_simulator" && sandboxEnabled
+      ? "sandbox_simulator"
+      : stripeConfigured
+        ? "stripe_sandbox"
+        : sandboxEnabled
+          ? "sandbox_simulator"
+          : null;
+  const noPaymentProviderReady = Boolean(preview) && effectiveProvider === null;
+
   const orderMutation = useMutation({
     mutationFn: async (shippingAddress: ShippingAddressInput) => {
+      if (!effectiveProvider) {
+        throw new Error("No payment provider is configured for this environment.");
+      }
       if (effectiveChoice === "new" && saveNewAddress) {
         await createAddress({
           label: "Checkout",
@@ -67,7 +83,7 @@ export function CheckoutPage() {
       return createOrder(
         {
           shipping_address: shippingAddress,
-          payment_provider: paymentProvider,
+          payment_provider: effectiveProvider,
         },
         idempotencyKey,
       );
@@ -167,8 +183,6 @@ export function CheckoutPage() {
       country: country.trim().toUpperCase(),
     });
   };
-
-  const preview = previewQuery.data;
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8 lg:py-14">
@@ -368,36 +382,38 @@ export function CheckoutPage() {
             </p>
 
             <div className="mt-4 space-y-3">
-              <label
-                className={`flex items-start gap-3 rounded-sm border p-4 cursor-pointer transition-colors ${
-                  paymentProvider === "sandbox_simulator"
-                    ? "border-forest bg-forest/[0.04]"
-                    : "border-border hover:border-ink"
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="payment_provider"
-                  checked={paymentProvider === "sandbox_simulator"}
-                  onChange={() => setPaymentProvider("sandbox_simulator")}
-                  className="mt-1 accent-forest"
-                />
-                <div className="text-sm">
-                  <p className="font-medium text-ink">Sandbox Payment Simulator (Test Mode)</p>
-                  <p className="mt-0.5 text-xs text-muted">
-                    Create your order and test Approved, 3DS Action, or Declined outcomes through
-                    the server-side transaction verifier.
-                  </p>
-                </div>
-              </label>
+              {sandboxEnabled && (
+                <label
+                  className={`flex items-start gap-3 rounded-sm border p-4 cursor-pointer transition-colors ${
+                    effectiveProvider === "sandbox_simulator"
+                      ? "border-forest bg-forest/[0.04]"
+                      : "border-border hover:border-ink"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="payment_provider"
+                    checked={effectiveProvider === "sandbox_simulator"}
+                    onChange={() => setPaymentProvider("sandbox_simulator")}
+                    className="mt-1 accent-forest"
+                  />
+                  <div className="text-sm">
+                    <p className="font-medium text-ink">Sandbox Payment Simulator (Test Mode)</p>
+                    <p className="mt-0.5 text-xs text-muted">
+                      Create your order and test Approved, 3DS Action, or Declined outcomes through
+                      the server-side transaction verifier.
+                    </p>
+                  </div>
+                </label>
+              )}
 
               <label
                 className={`flex items-start gap-3 rounded-sm border p-4 transition-colors ${
-                  preview?.payment_options.stripe_test_configured
+                  stripeConfigured
                     ? "cursor-pointer hover:border-ink"
                     : "cursor-not-allowed opacity-65"
                 } ${
-                  paymentProvider === "stripe_sandbox"
+                  effectiveProvider === "stripe_sandbox"
                     ? "border-forest bg-forest/[0.04]"
                     : "border-border"
                 }`}
@@ -405,20 +421,30 @@ export function CheckoutPage() {
                 <input
                   type="radio"
                   name="payment_provider"
-                  disabled={!preview?.payment_options.stripe_test_configured}
-                  checked={paymentProvider === "stripe_sandbox"}
+                  disabled={!stripeConfigured}
+                  checked={effectiveProvider === "stripe_sandbox"}
                   onChange={() => setPaymentProvider("stripe_sandbox")}
                   className="mt-1 accent-forest"
                 />
                 <div className="text-sm">
                   <p className="font-medium text-ink">Stripe Test Mode (Webhook Verified)</p>
                   <p className="mt-0.5 text-xs text-muted">
-                    {preview?.payment_options.stripe_test_configured
+                    {stripeConfigured
                       ? "Creates a Stripe test-mode PaymentIntent and confirms via verified webhook."
-                      : "Stripe test credentials are not configured in .env yet — use the Sandbox Simulator above."}
+                      : "Stripe test credentials are not configured for this environment yet."}
                   </p>
                 </div>
               </label>
+
+              {noPaymentProviderReady && (
+                <p
+                  role="alert"
+                  className="rounded-sm border border-[#A63A3A]/30 bg-[#A63A3A]/5 px-3 py-2 text-xs text-[#A63A3A]"
+                >
+                  Online payments are currently unavailable because no payment gateway is
+                  configured on the server.
+                </p>
+              )}
             </div>
           </section>
         </div>
@@ -498,7 +524,7 @@ export function CheckoutPage() {
                 <Button
                   type="submit"
                   size="lg"
-                  disabled={orderMutation.isPending}
+                  disabled={orderMutation.isPending || noPaymentProviderReady}
                   className="mt-6 w-full"
                 >
                   {orderMutation.isPending ? "Creating Order..." : "Place Order"}

@@ -3,6 +3,7 @@
 import pytest
 from django.conf import settings
 from django.core.cache import cache
+from django.core.management import call_command
 from django.urls import reverse
 from rest_framework.test import APIClient
 
@@ -247,3 +248,20 @@ def test_login_rate_throttle_enforced(api_client, customer_user, monkeypatch):
     )
     assert throttled.status_code == 429
     assert throttled.json()["error"]["code"] == "THROTTLED"
+
+
+def test_bootstrap_admin_command_is_idempotent(monkeypatch):
+    monkeypatch.setenv("DJANGO_SUPERUSER_EMAIL", "studio-boss@example.com")
+    monkeypatch.setenv("DJANGO_SUPERUSER_PASSWORD", "VeryStrongAdminPass!2026")
+    monkeypatch.setenv("DJANGO_SUPERUSER_FIRST_NAME", "Studio")
+    monkeypatch.setenv("DJANGO_SUPERUSER_LAST_NAME", "Lead")
+
+    call_command("bootstrap_admin")
+    call_command("bootstrap_admin")
+
+    assert User.objects.filter(email="studio-boss@example.com").count() == 1
+    admin = User.objects.get(email="studio-boss@example.com")
+    assert admin.role == UserRole.ADMIN
+    assert admin.is_staff is True
+    assert admin.is_superuser is True
+    assert admin.check_password("VeryStrongAdminPass!2026")

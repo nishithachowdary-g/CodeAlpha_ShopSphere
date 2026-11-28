@@ -1,7 +1,19 @@
 """Public and admin API views for catalog."""
 
+import uuid
+
 from django.db import transaction
-from django.db.models import Avg, Count, ProtectedError, Q, Sum
+from django.db.models import (
+    Avg,
+    Count,
+    Exists,
+    IntegerField,
+    OuterRef,
+    ProtectedError,
+    Q,
+    Subquery,
+    Sum,
+)
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
@@ -35,6 +47,17 @@ class ConflictError(APIException):
     default_code = "CONFLICT"
 
 
+def _active_stock_subquery():
+    return Subquery(
+        ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True)
+        .order_by()
+        .values("product")
+        .annotate(stock_sum=Sum("stock_qty"))
+        .values("stock_sum")[:1],
+        output_field=IntegerField(),
+    )
+
+
 def _annotated_products_queryset(*, active_only: bool = True):
     qs = Product.objects.select_related("category", "category__parent").prefetch_related(
         "images", "variants"
@@ -43,7 +66,7 @@ def _annotated_products_queryset(*, active_only: bool = True):
         qs = qs.filter(is_active=True, category__is_active=True)
 
     return qs.annotate(
-        total_stock=Coalesce(Sum("variants__stock_qty", filter=Q(variants__is_active=True)), 0),
+        total_stock=Coalesce(_active_stock_subquery(), 0),
         average_rating=Avg("reviews__rating"),
         review_count=Count("reviews", distinct=True),
     )
@@ -191,25 +214,28 @@ class AdminProductViewSet(viewsets.ModelViewSet):
         qs = (
             Product.objects.select_related("category")
             .prefetch_related("variants", "images")
-            .annotate(
-                total_stock=Coalesce(
-                    Sum("variants__stock_qty", filter=Q(variants__is_active=True)), 0
-                )
-            )
+            .annotate(total_stock=Coalesce(_active_stock_subquery(), 0))
         )
 
         search = (self.request.query_params.get("search") or "").strip()
         if search:
+            sku_match = Exists(
+                ProductVariant.objects.filter(product=OuterRef("pk"), sku__icontains=search)
+            )
             qs = qs.filter(
                 Q(name__icontains=search)
                 | Q(brand__icontains=search)
                 | Q(slug__icontains=search)
-                | Q(variants__sku__icontains=search)
-            ).distinct()
+                | sku_match
+            )
 
         category = (self.request.query_params.get("category") or "").strip()
         if category:
-            qs = qs.filter(Q(category__slug=category) | Q(category_id=category))
+            try:
+                parsed_cat_id = uuid.UUID(category)
+                qs = qs.filter(Q(category_id=parsed_cat_id) | Q(category__parent_id=parsed_cat_id))
+            except ValueError:
+                qs = qs.filter(Q(category__slug=category) | Q(category__parent__slug=category))
 
         is_active = self.request.query_params.get("is_active")
         if is_active in {"true", "false"}:
@@ -219,7 +245,16 @@ class AdminProductViewSet(viewsets.ModelViewSet):
         if stock_status == "out":
             qs = qs.filter(total_stock=0)
         elif stock_status == "low":
-            qs = qs.filter(total_stock__gte=1, total_stock__lte=5)
+            qs = qs.filter(
+                Exists(
+                    ProductVariant.objects.filter(
+                        product=OuterRef("pk"),
+                        is_active=True,
+                        stock_qty__gte=1,
+                        stock_qty__lte=5,
+                    )
+                )
+            )
         elif stock_status == "in":
             qs = qs.filter(total_stock__gt=0)
 

@@ -20,7 +20,8 @@ from .models import (
     PaymentTransaction,
     TransactionStatus,
 )
-from .payments import initialize_payment_for_order
+from .payments import execute_confirmed_refund, initialize_payment_for_order
+from .stock import restore_order_stock_once
 
 FREE_SHIPPING_THRESHOLD = Decimal("250.00")
 STANDARD_SHIPPING_COST = Decimal("18.00")
@@ -260,32 +261,29 @@ def retry_order_payment(
 
 @transaction.atomic
 def cancel_order(*, order: Order, actor, reason: str = "") -> Order:
-    """Cancel an eligible order and atomically restore variant stock."""
+    """Cancel an eligible order, process gateway refund if paid, and restore stock once."""
     locked_order = Order.objects.select_for_update().get(id=order.id)
     if locked_order.status in {OrderStatus.SHIPPED, OrderStatus.DELIVERED}:
         raise ValidationError({"order": "Shipped or delivered orders cannot be cancelled."})
     if locked_order.status in {OrderStatus.CANCELLED, OrderStatus.REFUNDED}:
         return locked_order
 
-    items = list(locked_order.items.filter(variant__isnull=False).order_by("variant_id"))
-    variant_ids = sorted({item.variant_id for item in items if item.variant_id})
-    locked_variants = {
-        v.id: v
-        for v in ProductVariant.objects.select_for_update()
-        .filter(id__in=variant_ids)
-        .order_by("id")
-    }
-
-    for item in items:
-        variant = locked_variants.get(item.variant_id)
-        if variant is not None:
-            variant.stock_qty += item.quantity
-            variant.save(update_fields=["stock_qty", "updated_at"])
-
     prev_status = locked_order.status
-    locked_order.status = OrderStatus.CANCELLED
+    note_suffix = ""
     if locked_order.payment_status == PaymentStatus.PAID:
-        locked_order.payment_status = PaymentStatus.REFUNDED
+        _, refund_outcome, refund_ref = execute_confirmed_refund(
+            order=locked_order,
+            reason=reason or "Order cancelled",
+        )
+        if refund_outcome == "succeeded":
+            locked_order.payment_status = PaymentStatus.REFUNDED
+            note_suffix = f" Refund confirmed ({refund_ref})."
+        else:
+            locked_order.payment_status = PaymentStatus.REFUND_PENDING
+            note_suffix = f" Refund pending confirmation ({refund_ref})."
+
+    restored_now = restore_order_stock_once(locked_order)
+    locked_order.status = OrderStatus.CANCELLED
     locked_order.save(update_fields=["status", "payment_status", "updated_at"])
 
     PaymentTransaction.objects.filter(
@@ -293,11 +291,12 @@ def cancel_order(*, order: Order, actor, reason: str = "") -> Order:
         status__in=[TransactionStatus.INITIATED, TransactionStatus.REQUIRES_ACTION],
     ).update(status=TransactionStatus.CANCELLED)
 
+    stock_note = " Inventory restored." if restored_now else ""
     OrderStatusHistory.objects.create(
         order=locked_order,
         from_status=prev_status,
         to_status=OrderStatus.CANCELLED,
         changed_by=actor,
-        note=reason or "Order cancelled and stock restored.",
+        note=(reason.strip() or f"Order cancelled.{stock_note}{note_suffix}")[:255],
     )
     return locked_order
