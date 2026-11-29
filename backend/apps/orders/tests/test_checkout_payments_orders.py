@@ -9,6 +9,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
+import stripe
 from django.db import connections
 from django.test import override_settings
 from django.urls import reverse
@@ -282,11 +283,15 @@ def test_paid_stripe_refund_confirmation_webhook_and_single_stock_restoration(
     add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=2)
 
     with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
-        mock_create.return_value = {
-            "id": "pi_test_refund_01",
-            "client_secret": "pi_test_refund_01_secret",
-            "livemode": False,
-        }
+        mock_create.return_value = stripe.PaymentIntent.construct_from(
+            {
+                "id": "pi_test_refund_01",
+                "object": "payment_intent",
+                "client_secret": "pi_test_refund_01_secret",
+                "livemode": False,
+            },
+            "sk_test_mock_valid_key",
+        )
         order_resp = api_client.post(
             reverse("order-list-create"),
             {
@@ -329,7 +334,10 @@ def test_paid_stripe_refund_confirmation_webhook_and_single_stock_restoration(
 
     # If Stripe returns pending refund, order stays in REFUND_PENDING (not prematurely REFUNDED)
     with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
-        mock_refund.return_value = {"id": "re_test_pending_1", "status": "pending"}
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": "re_test_pending_1", "object": "refund", "status": "pending"},
+            "sk_test_mock_valid_key",
+        )
         refund_resp = api_client.post(
             reverse("admin-order-refund", kwargs={"order_number": order_number}),
             {"note": "Approved return", "restore_stock": True},
@@ -409,11 +417,15 @@ def test_stripe_test_mode_intent_and_webhook_signature_verification(
     add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
 
     with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
-        mock_create.return_value = {
-            "id": "pi_test_123456",
-            "client_secret": "pi_test_123456_secret_abc",
-            "livemode": False,
-        }
+        mock_create.return_value = stripe.PaymentIntent.construct_from(
+            {
+                "id": "pi_test_123456",
+                "object": "payment_intent",
+                "client_secret": "pi_test_123456_secret_abc",
+                "livemode": False,
+            },
+            "sk_test_mock_valid_key",
+        )
         order_resp = api_client.post(
             reverse("order-list-create"),
             {
@@ -584,11 +596,15 @@ def test_stripe_client_secret_scoped_to_owner_and_cleared_after_completion(
     add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
 
     with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
-        mock_create.return_value = {
-            "id": "pi_test_scoped_01",
-            "client_secret": "pi_test_scoped_01_secret_xyz",
-            "livemode": False,
-        }
+        mock_create.return_value = stripe.PaymentIntent.construct_from(
+            {
+                "id": "pi_test_scoped_01",
+                "object": "payment_intent",
+                "client_secret": "pi_test_scoped_01_secret_xyz",
+                "livemode": False,
+            },
+            "sk_test_mock_valid_key",
+        )
         create_resp = api_client.post(
             reverse("order-list-create"),
             {
@@ -697,3 +713,89 @@ def test_orders_cors_preflight_allows_idempotency_key_header(api_client):
         HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization,content-type,idempotency-key",
     )
     assert "Access-Control-Allow-Origin" not in blocked
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_stripe_sdk_payment_intent_and_refund_resource_conversion(
+    api_client, shopper, stocked_variant
+):
+    admin = User.objects.create_user(
+        email="ops-sdk-check@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+
+    with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
+        mock_create.return_value = stripe.PaymentIntent.construct_from(
+            {
+                "id": "pi_test_sdk_obj_1",
+                "object": "payment_intent",
+                "client_secret": "pi_test_sdk_obj_1_secret",
+                "livemode": False,
+            },
+            "sk_test_mock_valid_key",
+        )
+        order_resp = api_client.post(
+            reverse("order-list-create"),
+            {
+                "shipping_address": {**SAMPLE_SHIPPING, "country": "IN"},
+                "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+            },
+            headers={"Idempotency-Key": "sdk-resource-check-1"},
+            format="json",
+        )
+
+    assert order_resp.status_code == 201
+    order_data = order_resp.json()
+    tx_data = order_data["transactions"][0]
+    assert tx_data["provider_reference"] == "pi_test_sdk_obj_1"
+    assert tx_data["client_secret"] == "pi_test_sdk_obj_1_secret"
+
+    order = Order.objects.get(order_number=order_data["order_number"])
+    assert order.transactions.first().metadata == {"livemode": False}
+
+    paid_payload = json.dumps(
+        {
+            "id": "evt_sdk_paid_1",
+            "type": "payment_intent.succeeded",
+            "data": {"object": {"id": "pi_test_sdk_obj_1"}},
+        }
+    ).encode("utf-8")
+    assert (
+        api_client.post(
+            reverse("stripe-webhook"),
+            data=paid_payload,
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=_stripe_signature_header(paid_payload, "whsec_test_mock_secret"),
+        ).status_code
+        == 200
+    )
+
+    api_client.force_authenticate(user=admin)
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": "re_test_sdk_1", "object": "refund", "status": "succeeded"},
+            "sk_test_mock_valid_key",
+        )
+        refund_resp = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": order.order_number}),
+            {"note": "Verified SDK Refund resource", "restore_stock": True},
+            format="json",
+        )
+
+    assert refund_resp.status_code == 200
+    refund_body = refund_resp.json()
+    assert refund_body["status"] == OrderStatus.REFUNDED
+    assert refund_body["payment_status"] == PaymentStatus.REFUNDED
+    assert refund_body["transactions"][0]["refund_reference"] == "re_test_sdk_1"
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4

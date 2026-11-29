@@ -39,6 +39,15 @@ def _is_webhook_configured() -> bool:
     return bool(secret and not secret.endswith("replace_me") and secret.startswith("whsec_"))
 
 
+def _stripe_resource_to_dict(resource) -> dict:
+    """Convert a Stripe SDK resource object to a plain dictionary safely."""
+    if isinstance(resource, dict):
+        return resource
+    if hasattr(resource, "to_dict"):
+        return resource.to_dict()
+    return dict(resource)
+
+
 def initialize_payment_for_order(
     *,
     order: Order,
@@ -85,16 +94,17 @@ def initialize_payment_for_order(
             },
             idempotency_key=f"shopsphere-{order.id}-{idempotency_key or 'init'}",
         )
+        intent_data = _stripe_resource_to_dict(intent)
         return PaymentTransaction.objects.create(
             order=order,
             provider=PaymentProvider.STRIPE_SANDBOX,
-            provider_reference=intent["id"],
-            client_secret=intent.get("client_secret") or "",
+            provider_reference=intent_data["id"],
+            client_secret=intent_data.get("client_secret") or "",
             amount=order.total_amount,
             currency=order.currency,
             status=TransactionStatus.INITIATED,
             idempotency_key=idempotency_key or "",
-            metadata={"livemode": bool(intent.get("livemode", False))},
+            metadata={"livemode": bool(intent_data.get("livemode", False))},
         )
 
     raise ValidationError({"payment_provider": "Unsupported payment provider."})
@@ -220,7 +230,7 @@ def handle_stripe_webhook(*, payload: bytes, sig_header: str) -> dict:
             {"signature": "Invalid Stripe webhook payload or signature."}
         ) from exc
 
-    event_dict = event.to_dict() if hasattr(event, "to_dict") else dict(event)
+    event_dict = _stripe_resource_to_dict(event)
     event_type = event_dict.get("type", "")
     data_object = event_dict.get("data", {}).get("object", {})
     lookup_intent_id = data_object.get("payment_intent") or data_object.get("id")
@@ -377,8 +387,9 @@ def execute_confirmed_refund(
             metadata={"order_id": str(order.id), "order_number": order.order_number},
             idempotency_key=f"shopsphere-refund-{order.id}-{tx.id}",
         )
-        refund_id = refund.get("id") or ""
-        refund_status = refund.get("status") or "pending"
+        refund_data = _stripe_resource_to_dict(refund)
+        refund_id = refund_data.get("id") or ""
+        refund_status = refund_data.get("status") or "pending"
         if refund_status == "failed" or refund_status == "canceled":
             raise ValidationError(
                 {"payment": f"Stripe rejected refund for intent {tx.provider_reference}."}
