@@ -666,3 +666,34 @@ def test_stripe_client_secret_scoped_to_owner_and_cleared_after_completion(
     assert paid_detail.status_code == 200
     assert paid_detail.json()["status"] == OrderStatus.PAID
     assert paid_detail.json()["transactions"][0]["client_secret"] == ""
+
+
+@override_settings(
+    CORS_ALLOW_ALL_ORIGINS=False,
+    CORS_ALLOWED_ORIGINS=["https://shopsphere-storefront-coral.vercel.app"],
+)
+def test_orders_cors_preflight_allows_idempotency_key_header(api_client):
+    storefront_origin = "https://shopsphere-storefront-coral.vercel.app"
+    preflight = api_client.options(
+        reverse("order-list-create"),
+        HTTP_ORIGIN=storefront_origin,
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization,content-type,idempotency-key",
+    )
+
+    assert preflight.status_code == 200
+    assert preflight["Access-Control-Allow-Origin"] == storefront_origin
+    assert preflight["Access-Control-Allow-Credentials"] == "true"
+
+    allowed_headers = {
+        h.strip().lower() for h in preflight["Access-Control-Allow-Headers"].split(",")
+    }
+    assert {"authorization", "content-type", "idempotency-key"}.issubset(allowed_headers)
+
+    blocked = api_client.options(
+        reverse("order-list-create"),
+        HTTP_ORIGIN="https://evil.example.com",
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization,content-type,idempotency-key",
+    )
+    assert "Access-Control-Allow-Origin" not in blocked

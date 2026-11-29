@@ -3,6 +3,7 @@
 from datetime import timedelta
 from pathlib import Path
 
+from corsheaders.defaults import default_headers
 from decouple import Config, RepositoryEnv
 from decouple import config as env_config
 
@@ -150,6 +151,10 @@ AUTH_COOKIE_SECURE = config("COOKIE_SECURE", default=False, cast=bool)
 AUTH_COOKIE_SAMESITE = config("COOKIE_SAMESITE", default="Lax")
 
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = [
+    *default_headers,
+    "idempotency-key",
+]
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "ShopSphere API",
