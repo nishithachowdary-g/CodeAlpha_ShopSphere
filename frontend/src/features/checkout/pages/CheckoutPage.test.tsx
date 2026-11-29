@@ -150,6 +150,7 @@ describe("CheckoutPage", () => {
     });
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
     const user = userEvent.setup();
 
     render(
@@ -190,6 +191,12 @@ describe("CheckoutPage", () => {
       );
     });
     expect(await screen.findByText("Order Confirmation Route")).toBeInTheDocument();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["orders"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["product"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "products"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "stats"] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["categories"] });
   });
 
   it("hides sandbox simulator and blocks checkout when no payment provider is configured", async () => {

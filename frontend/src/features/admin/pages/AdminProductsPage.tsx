@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
+import { invalidateInventoryQueries } from "@/app/queryClient";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorFallback } from "@/components/ui/ErrorFallback";
@@ -57,11 +58,7 @@ export function AdminProductsPage() {
 
   const refreshCatalog = async (notice?: string) => {
     if (notice) setActionNotice(notice);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["admin", "products"] }),
-      queryClient.invalidateQueries({ queryKey: ["admin", "stats"] }),
-      queryClient.invalidateQueries({ queryKey: ["products"] }),
-    ]);
+    await invalidateInventoryQueries(queryClient);
   };
 
   const deleteProdMutation = useMutation({
@@ -225,6 +222,19 @@ export function AdminProductsPage() {
                       {prod.category_name} &middot; {prod.variants.length} variant(s) &middot; Total
                       stock: <span className="tabular-nums font-medium">{prod.total_stock}</span>
                     </p>
+                    {prod.variants.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {prod.variants.map((variant) => (
+                          <span
+                            key={variant.id}
+                            className="rounded-sm border border-border bg-canvas px-2 py-0.5 text-[11px] text-muted tabular-nums"
+                          >
+                            <span className="font-mono text-ink">{variant.sku}</span>:{" "}
+                            {variant.stock_qty}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

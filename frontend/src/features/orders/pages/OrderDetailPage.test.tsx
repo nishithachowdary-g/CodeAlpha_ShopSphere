@@ -117,8 +117,10 @@ function makeOrder(overrides: Partial<OrderDetail> = {}): OrderDetail {
   };
 }
 
-function renderOrderPage(initialEntry = "/orders/SS-20261127-XYZ999") {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderOrderPage(
+  initialEntry = "/orders/SS-20261127-XYZ999",
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <AuthContext.Provider
@@ -359,5 +361,95 @@ describe("OrderDetailPage", () => {
         "stripe_sandbox",
       );
     });
+  });
+
+  it("invalidates catalog and admin inventory queries when order becomes PAID, cancelled, or refunded, and skips on retry/mount", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const user = userEvent.setup();
+
+    const pendingOrder = makeOrder();
+    const paidOrder = makeOrder({
+      status: "PAID",
+      payment_status: "PAID",
+      transactions: [
+        {
+          id: "tx-1",
+          provider: "stripe_sandbox",
+          provider_reference: "pi_test_123456",
+          client_secret: "",
+          amount: "318.60",
+          currency: "USD",
+          status: "SUCCEEDED",
+          failure_reason: "",
+          created_at: "2026-11-27T12:00:00Z",
+        },
+      ],
+    });
+    const cancelledOrder = makeOrder({
+      status: "CANCELLED",
+      payment_status: "REFUNDED",
+      stock_restored: true,
+      transactions: [],
+    });
+
+    vi.mocked(ordersApi.fetchOrderDetail)
+      .mockResolvedValueOnce(pendingOrder)
+      .mockResolvedValueOnce(paidOrder)
+      .mockResolvedValueOnce(cancelledOrder);
+    vi.mocked(ordersApi.cancelOrder).mockResolvedValueOnce(cancelledOrder);
+    mockConfirmPayment.mockResolvedValue({
+      paymentIntent: { id: "pi_test_123456", status: "succeeded" },
+    });
+
+    renderOrderPage("/orders/SS-20261127-XYZ999", client);
+
+    const payButton = await screen.findByRole("button", { name: /Pay \$318\.60/i });
+    await waitFor(() => expect(payButton).toBeEnabled());
+    // Initial load must not invalidate catalog or admin inventory caches unnecessarily
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["products"] });
+
+    await user.click(payButton);
+    expect(await screen.findByText("Payment Confirmed")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["product"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "products"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "stats"] });
+    });
+
+    invalidateSpy.mockClear();
+    await user.click(screen.getByRole("button", { name: /Cancel Order/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(ordersApi.cancelOrder)).toHaveBeenCalledWith("SS-20261127-XYZ999");
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "products"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "stats"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["order", MOCK_USER.id, "SS-20261127-XYZ999"],
+      });
+    });
+  });
+
+  it("does not wastefully invalidate inventory caches on payment retry", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const user = userEvent.setup();
+
+    const failedOrder = makeOrder({ status: "PENDING_PAYMENT", payment_status: "FAILED" });
+    const retriedOrder = makeOrder();
+    vi.mocked(ordersApi.fetchOrderDetail).mockResolvedValue(failedOrder);
+    vi.mocked(ordersApi.retryOrderPayment).mockResolvedValueOnce(retriedOrder);
+
+    renderOrderPage("/orders/SS-20261127-XYZ999", client);
+
+    await user.click(await screen.findByRole("button", { name: /Retry Payment/i }));
+    await waitFor(() => {
+      expect(vi.mocked(ordersApi.retryOrderPayment)).toHaveBeenCalled();
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["products"] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["admin", "products"] });
   });
 });

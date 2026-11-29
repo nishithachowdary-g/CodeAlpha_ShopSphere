@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, MapPin, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { invalidateInventoryQueries } from "@/app/queryClient";
 import { Button } from "@/components/ui/Button";
 import { buttonClasses } from "@/components/ui/buttonStyles";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -89,8 +90,11 @@ export function CheckoutPage() {
       );
     },
     onSuccess: async (order) => {
-      await refreshBag();
-      await queryClient.invalidateQueries({ queryKey: ["orders"] });
+      await Promise.all([
+        refreshBag(),
+        queryClient.invalidateQueries({ queryKey: ["orders"] }),
+        invalidateInventoryQueries(queryClient),
+      ]);
       navigate(`/orders/${encodeURIComponent(order.order_number)}`);
     },
     onError: (err) => {

@@ -249,6 +249,7 @@ export interface OrderSummary {
   tax_amount: string;
   total_amount: string;
   currency: string;
+  stock_restored?: boolean;
   item_count: number;
   created_at: string;
 }

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { invalidateInventoryQueries } from "@/app/queryClient";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorFallback } from "@/components/ui/ErrorFallback";
@@ -48,12 +49,16 @@ export function AdminOrdersPage() {
     enabled: Boolean(selectedOrderNumber),
   });
 
-  const refreshOrders = async () => {
-    await Promise.all([
+  const refreshOrders = async (includeInventory = false) => {
+    const tasks: Array<Promise<unknown>> = [
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] }),
       queryClient.invalidateQueries({ queryKey: ["admin", "order", selectedOrderNumber] }),
       queryClient.invalidateQueries({ queryKey: ["admin", "stats"] }),
-    ]);
+    ];
+    if (includeInventory) {
+      tasks.push(invalidateInventoryQueries(queryClient));
+    }
+    await Promise.all(tasks);
   };
 
   return (
@@ -169,7 +174,7 @@ function OrderInspectorPanel({
   detail: Awaited<ReturnType<typeof fetchAdminOrderDetail>> | null;
   isLoading: boolean;
   onClose: () => void;
-  onUpdated: () => Promise<void>;
+  onUpdated: (includeInventory?: boolean) => Promise<void>;
 }) {
   const [nextStatus, setNextStatus] = useState<string>("");
   const [note, setNote] = useState("");
@@ -181,12 +186,12 @@ function OrderInspectorPanel({
   const mutation = useMutation({
     mutationFn: ({ orderNumber, status }: { orderNumber: string; status: OrderStatus }) =>
       updateAdminOrderStatus(orderNumber, { status, note: note.trim() }),
-    onSuccess: async () => {
+    onSuccess: async (updated) => {
       setNote("");
       setNextStatus("");
       setError(null);
       setNotice("Order status updated.");
-      await onUpdated();
+      await onUpdated(updated.status === "CANCELLED" || Boolean(updated.stock_restored));
     },
     onError: (err) => {
       setNotice(null);
@@ -208,7 +213,11 @@ function OrderInspectorPanel({
           ? "Verified gateway refund completed."
           : "Refund submitted and awaiting gateway webhook confirmation.",
       );
-      await onUpdated();
+      await onUpdated(
+        restoreStockOnRefund ||
+          Boolean(updated.stock_restored) ||
+          updated.payment_status === "REFUNDED",
+      );
     },
     onError: (err) => {
       setNotice(null);

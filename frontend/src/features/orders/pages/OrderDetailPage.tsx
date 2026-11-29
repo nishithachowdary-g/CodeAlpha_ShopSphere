@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Clock, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { invalidateInventoryQueries } from "@/app/queryClient";
 import { Button } from "@/components/ui/Button";
 import { buttonClasses } from "@/components/ui/buttonStyles";
 import { ErrorFallback } from "@/components/ui/ErrorFallback";
@@ -51,16 +52,37 @@ export function OrderDetailPage() {
     enabled: Boolean(user && orderNumber),
   });
   const { refetch: refetchOrder } = orderQuery;
+  const prevOrderSnapshotRef = useRef<{
+    id: string;
+    status: string;
+    paymentStatus: string;
+    stockRestored: boolean;
+  } | null>(null);
+  const lastInventorySignatureRef = useRef<string | null>(null);
 
-  const syncUpdatedOrder = async () => {
+  const syncUpdatedOrder = async (
+    updatedOrder?: {
+      id: string;
+      status: string;
+      payment_status: string;
+      stock_restored?: boolean;
+    },
+    shouldRefreshInventory = false,
+  ) => {
     setActionError(null);
     setSubmittedTxId(null);
     setPollCount(0);
     setRedirectState({ status: null, paymentIntentId: null });
-    await Promise.all([
+    const tasks: Array<Promise<unknown>> = [
       queryClient.invalidateQueries({ queryKey: ["order", user?.id ?? null, orderNumber] }),
       queryClient.invalidateQueries({ queryKey: ["orders"] }),
-    ]);
+    ];
+    if (shouldRefreshInventory && updatedOrder) {
+      const signature = `${updatedOrder.id}:${updatedOrder.status}:${updatedOrder.payment_status}:${Boolean(updatedOrder.stock_restored)}`;
+      lastInventorySignatureRef.current = signature;
+      tasks.push(invalidateInventoryQueries(queryClient));
+    }
+    await Promise.all(tasks);
   };
 
   const sandboxMutation = useMutation({
@@ -71,7 +93,8 @@ export function OrderDetailPage() {
       txId: string;
       action: "succeed" | "fail" | "require_action";
     }) => confirmSandboxPayment(txId, action),
-    onSuccess: syncUpdatedOrder,
+    onSuccess: (updated) =>
+      syncUpdatedOrder(updated, updated.payment_status === "PAID" || Boolean(updated.stock_restored)),
     onError: (err) => {
       setActionError(err instanceof ApiError ? err.message : "Payment action failed.");
     },
@@ -82,7 +105,7 @@ export function OrderDetailPage() {
       const latestProvider = orderQuery.data?.transactions[0]?.provider ?? "stripe_sandbox";
       return retryOrderPayment(orderNumber, latestProvider);
     },
-    onSuccess: syncUpdatedOrder,
+    onSuccess: (updated) => syncUpdatedOrder(updated, false),
     onError: (err) => {
       setActionError(err instanceof ApiError ? err.message : "Could not retry payment.");
     },
@@ -90,13 +113,55 @@ export function OrderDetailPage() {
 
   const cancelMutation = useMutation({
     mutationFn: () => cancelOrder(orderNumber),
-    onSuccess: syncUpdatedOrder,
+    onSuccess: (updated) => syncUpdatedOrder(updated, true),
     onError: (err) => {
       setActionError(err instanceof ApiError ? err.message : "Could not cancel order.");
     },
   });
 
   const order = orderQuery.data;
+
+  useEffect(() => {
+    if (!order) return;
+    const stockRestored = Boolean(order.stock_restored);
+    const prev = prevOrderSnapshotRef.current;
+    prevOrderSnapshotRef.current = {
+      id: order.id,
+      status: order.status,
+      paymentStatus: order.payment_status,
+      stockRestored,
+    };
+
+    if (!prev || prev.id !== order.id) {
+      return;
+    }
+
+    const stateChanged =
+      prev.status !== order.status ||
+      prev.paymentStatus !== order.payment_status ||
+      prev.stockRestored !== stockRestored;
+    if (!stateChanged) {
+      return;
+    }
+
+    const inventoryRelevant =
+      order.payment_status === "PAID" ||
+      order.status === "CANCELLED" ||
+      order.status === "REFUNDED" ||
+      order.payment_status === "REFUNDED" ||
+      stockRestored;
+
+    if (!inventoryRelevant) {
+      return;
+    }
+
+    const signature = `${order.id}:${order.status}:${order.payment_status}:${stockRestored}`;
+    if (lastInventorySignatureRef.current === signature) {
+      return;
+    }
+    lastInventorySignatureRef.current = signature;
+    void invalidateInventoryQueries(queryClient);
+  }, [order, queryClient]);
   const latestTx = order?.transactions[0] ?? null;
 
   const isStripeEligible = Boolean(
