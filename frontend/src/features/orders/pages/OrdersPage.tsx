@@ -24,7 +24,7 @@ export function OrdersPage() {
   const { user, isInitializing } = useAuth();
 
   const ordersQuery = useQuery({
-    queryKey: ["orders"],
+    queryKey: ["orders", user?.id ?? null],
     queryFn: () => fetchOrders(1),
     enabled: Boolean(user),
   });

@@ -141,6 +141,7 @@ Templates are provided in [.env.example](.env.example) and [.env.production.exam
 | `STRIPE_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Backend | Strictly `sk_test_...` keys only (`sk_live_` explicitly rejected) |
 | `DJANGO_SUPERUSER_EMAIL`, `DJANGO_SUPERUSER_PASSWORD` | Bootstrap | Optional env-based inputs for idempotent `bootstrap_admin` |
 | `VITE_API_BASE_URL` | Frontend | API base URL (`/api/v1` for Nginx proxy, or `https://api.../api/v1`) |
+| `VITE_STRIPE_PUBLISHABLE_KEY` | Frontend | Stripe test publishable key (`pk_test_...`) baked into the Vite bundle for PaymentElement (`pk_live_` rejected) |
 
 ---
 
@@ -191,7 +192,9 @@ npm run build
 ### Option A: Render (Backend + Managed PostgreSQL) + Vercel (Frontend)
 1. **Backend on Render:** Import this repo using [render.yaml](render.yaml). Set `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `DJANGO_SUPERUSER_EMAIL`, `DJANGO_SUPERUSER_PASSWORD`, and Stripe test keys (`sk_test_...`, `whsec_...`) in the Render dashboard.
    - *Free-tier caveat:* Render Free Web Services sleep after idle periods, free databases expire after their trial window unless upgraded, and ephemeral filesystems lose uploaded media across redeploys unless a Render Persistent Disk is mounted at `DJANGO_MEDIA_ROOT` (or S3/R2 storage is configured).
-2. **Frontend on Vercel:** Import `frontend/` as the root directory ([frontend/vercel.json](frontend/vercel.json) handles SPA rewrites and security headers), set `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api/v1`, and deploy.
+2. **Frontend on Vercel:** Import `frontend/` as the root directory ([frontend/vercel.json](frontend/vercel.json) handles SPA rewrites and security headers), configure **both** environment variables for **Production** and **Preview** deployments in Vercel Project Settings -> Environment Variables, and trigger a redeploy so Vite compiles them into the bundle:
+   - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api/v1`
+   - `VITE_STRIPE_PUBLISHABLE_KEY=pk_test_...` (Stripe Test Mode publishable key; never `pk_live_...` and never `sk_test_...`)
 3. **One-Time Production Catalog Seeding (Render Free / No Shell):** Because Render Free does not include shell access, use the gated one-time bootstrap runbook in [docs/render-catalog-bootstrap.md](docs/render-catalog-bootstrap.md).
 4. **CI/CD Gate:** Add `RENDER_DEPLOY_HOOK_URL` and `VERCEL_DEPLOY_HOOK_URL` secrets in GitHub to trigger deployments automatically only after [.github/workflows/ci.yml](.github/workflows/ci.yml) passes.
 
@@ -205,6 +208,5 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ## Known Limitations
 
-- **Stripe Test Keys Required for Live Checkout in Production:** `config.settings.prod` permanently disables the Sandbox Simulator (`PAYMENT_SANDBOX_MODE = False`). Until real `sk_test_...` and `whsec_...` credentials are configured, checkout cleanly blocks order placement (`400 PAYMENT_NOT_CONFIGURED`) and displays an unavailable notice in the UI.
+- **Stripe Test Keys Required for Live Checkout in Production:** `config.settings.prod` permanently disables the Sandbox Simulator (`PAYMENT_SANDBOX_MODE = False`). Until real `sk_test_...` and `whsec_...` credentials are configured on Render (and `VITE_STRIPE_PUBLISHABLE_KEY=pk_test_...` on Vercel with a webhook targeting `/api/v1/payments/stripe-webhook/`), checkout cleanly blocks order placement (`400 PAYMENT_NOT_CONFIGURED`) and displays an unavailable notice in the UI.
 - **Local Media Storage Without Object Storage CDN:** Uploaded product images default to `FileSystemStorage` (`DJANGO_MEDIA_ROOT`). Multi-instance cloud deployments should mount a shared persistent volume or swap `STORAGES["default"]` to S3/Cloudflare R2.
-- **Browser Stripe Elements Mount:** Stripe test PaymentIntents are created server-side and confirmed via signed Stripe webhooks; attaching `@stripe/react-stripe-js` Elements is the remaining step for interactive card-entry UI with live test keys.

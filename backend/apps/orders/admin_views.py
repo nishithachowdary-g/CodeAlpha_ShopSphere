@@ -51,9 +51,30 @@ class AdminOrderListSerializer(OrderListSerializer):
         fields = OrderListSerializer.Meta.fields + ["customer_email", "customer_name"]
 
 
+class AdminPaymentTransactionSerializer(serializers.ModelSerializer):
+    """Admin view of payment attempts without buyer client_secret credentials."""
+
+    class Meta:
+        model = PaymentTransaction
+        fields = [
+            "id",
+            "provider",
+            "provider_reference",
+            "amount",
+            "currency",
+            "status",
+            "failure_reason",
+            "refund_reference",
+            "refunded_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class AdminOrderDetailSerializer(OrderDetailSerializer):
     customer_email = serializers.EmailField(source="user.email", read_only=True)
     customer_name = serializers.CharField(source="user.full_name", read_only=True)
+    transactions = AdminPaymentTransactionSerializer(many=True, read_only=True)
     allowed_transitions = serializers.SerializerMethodField()
 
     class Meta(OrderDetailSerializer.Meta):

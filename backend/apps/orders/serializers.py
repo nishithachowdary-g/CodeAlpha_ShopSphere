@@ -5,9 +5,11 @@ from rest_framework import serializers
 from .models import (
     Order,
     OrderItem,
+    OrderStatus,
     OrderStatusHistory,
     PaymentProvider,
     PaymentTransaction,
+    TransactionStatus,
 )
 
 
@@ -82,6 +84,16 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+    def to_representation(self, instance: PaymentTransaction) -> dict:
+        data = super().to_representation(instance)
+        # Only expose client_secret while the order awaits initial client-side confirmation.
+        if (
+            instance.status != TransactionStatus.INITIATED
+            or instance.order.status != OrderStatus.PENDING_PAYMENT
+        ):
+            data["client_secret"] = ""
+        return data
 
 
 class OrderStatusHistorySerializer(serializers.ModelSerializer):

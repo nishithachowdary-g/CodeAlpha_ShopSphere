@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Clock, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
-import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { buttonClasses } from "@/components/ui/buttonStyles";
 import { ErrorFallback } from "@/components/ui/ErrorFallback";
@@ -13,25 +13,52 @@ import {
   fetchOrderDetail,
   retryOrderPayment,
 } from "@/features/orders/api/ordersApi";
+import { StripePaymentPanel } from "@/features/orders/components/StripePaymentPanel";
 import { ApiError } from "@/lib/apiClient";
 import { formatPrice, formatShortDate, resolveMediaUrl } from "@/lib/formatters";
 
+const MAX_WEBHOOK_POLL_ATTEMPTS = 12;
+
 export function OrderDetailPage() {
   const { orderNumber = "" } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, isInitializing } = useAuth();
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
+  const [submittedTxId, setSubmittedTxId] = useState<string | null>(null);
+  const [pollCount, setPollCount] = useState(0);
+  const [redirectState, setRedirectState] = useState<{
+    status: string | null;
+    paymentIntentId: string | null;
+  }>(() => ({
+    status: searchParams.get("redirect_status"),
+    paymentIntentId: searchParams.get("payment_intent"),
+  }));
+
+  useEffect(() => {
+    if (
+      searchParams.has("payment_intent") ||
+      searchParams.has("payment_intent_client_secret") ||
+      searchParams.has("redirect_status")
+    ) {
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const orderQuery = useQuery({
-    queryKey: ["order", orderNumber],
+    queryKey: ["order", user?.id ?? null, orderNumber],
     queryFn: () => fetchOrderDetail(orderNumber),
     enabled: Boolean(user && orderNumber),
   });
+  const { refetch: refetchOrder } = orderQuery;
 
   const syncUpdatedOrder = async () => {
     setActionError(null);
+    setSubmittedTxId(null);
+    setPollCount(0);
+    setRedirectState({ status: null, paymentIntentId: null });
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["order", orderNumber] }),
+      queryClient.invalidateQueries({ queryKey: ["order", user?.id ?? null, orderNumber] }),
       queryClient.invalidateQueries({ queryKey: ["orders"] }),
     ]);
   };
@@ -69,6 +96,51 @@ export function OrderDetailPage() {
     },
   });
 
+  const order = orderQuery.data;
+  const latestTx = order?.transactions[0] ?? null;
+
+  const isStripeEligible = Boolean(
+    user &&
+      order &&
+      order.status === "PENDING_PAYMENT" &&
+      order.payment_status === "PENDING" &&
+      latestTx?.provider === "stripe_sandbox" &&
+      latestTx.status === "INITIATED" &&
+      latestTx.client_secret,
+  );
+
+  const redirectMatchesLatestTx = Boolean(
+    isStripeEligible &&
+      latestTx &&
+      (!redirectState.paymentIntentId ||
+        redirectState.paymentIntentId === latestTx.provider_reference),
+  );
+
+  const redirectIndicatedSubmission = Boolean(
+    redirectMatchesLatestTx &&
+      (redirectState.status === "succeeded" || redirectState.status === "processing"),
+  );
+
+  const isAwaitingWebhook = Boolean(
+    isStripeEligible &&
+      latestTx &&
+      (submittedTxId === latestTx.id || redirectIndicatedSubmission),
+  );
+  const webhookPollExhausted = pollCount >= MAX_WEBHOOK_POLL_ATTEMPTS;
+
+  useEffect(() => {
+    if (!isAwaitingWebhook || webhookPollExhausted) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setPollCount((prev) => prev + 1);
+      void refetchOrder();
+    }, 2500);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isAwaitingWebhook, webhookPollExhausted, refetchOrder]);
+
   if (isInitializing || orderQuery.isLoading) {
     return (
       <div className="mx-auto max-w-5xl space-y-6 px-4 py-12 sm:px-6 lg:px-8">
@@ -104,10 +176,8 @@ export function OrderDetailPage() {
     );
   }
 
-  const order = orderQuery.data;
   if (!order) return null;
 
-  const latestTx = order.transactions[0] ?? null;
   const canSimulateSandbox =
     order.status === "PENDING_PAYMENT" &&
     latestTx?.provider === "sandbox_simulator" &&
@@ -197,6 +267,35 @@ export function OrderDetailPage() {
               </p>
             </div>
           </div>
+        )}
+
+        {isStripeEligible && latestTx && (
+          <StripePaymentPanel
+            key={latestTx.id}
+            orderNumber={order.order_number}
+            totalAmount={order.total_amount}
+            providerReference={latestTx.provider_reference}
+            clientSecret={latestTx.client_secret}
+            initialRedirectStatus={redirectMatchesLatestTx ? redirectState.status : null}
+            isAwaitingWebhook={isAwaitingWebhook}
+            webhookPollExhausted={webhookPollExhausted}
+            isRefreshingOrder={orderQuery.isFetching}
+            onPaymentSubmitted={() => {
+              setSubmittedTxId(latestTx.id);
+              setPollCount(0);
+              void Promise.all([
+                orderQuery.refetch(),
+                queryClient.invalidateQueries({ queryKey: ["orders"] }),
+              ]);
+            }}
+            onRefreshStatus={() => {
+              setPollCount(0);
+              void Promise.all([
+                orderQuery.refetch(),
+                queryClient.invalidateQueries({ queryKey: ["orders"] }),
+              ]);
+            }}
+          />
         )}
 
         {canSimulateSandbox && latestTx && (

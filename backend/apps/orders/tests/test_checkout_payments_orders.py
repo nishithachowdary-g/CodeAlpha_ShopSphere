@@ -562,3 +562,107 @@ def test_concurrent_checkout_prevents_stock_overselling():
     variant.refresh_from_db()
     assert variant.stock_qty == 0
     assert Order.objects.count() == 1
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_stripe_client_secret_scoped_to_owner_and_cleared_after_completion(
+    api_client, shopper, other_shopper, stocked_variant
+):
+    admin = User.objects.create_user(
+        email="ops-secret-check@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+
+    with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
+        mock_create.return_value = {
+            "id": "pi_test_scoped_01",
+            "client_secret": "pi_test_scoped_01_secret_xyz",
+            "livemode": False,
+        }
+        create_resp = api_client.post(
+            reverse("order-list-create"),
+            {
+                "shipping_address": SAMPLE_SHIPPING,
+                "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+            },
+            format="json",
+        )
+        assert create_resp.status_code == 201
+        created_data = create_resp.json()
+        assert created_data["transactions"][0]["client_secret"] == "pi_test_scoped_01_secret_xyz"
+
+    order_number = created_data["order_number"]
+
+    # Owner list endpoint omits transactions / client_secret
+    owner_list = api_client.get(reverse("order-list-create"))
+    assert owner_list.status_code == 200
+    assert "transactions" not in owner_list.json()["results"][0]
+
+    # Owner detail exposes client_secret while INITIATED + PENDING_PAYMENT
+    owner_detail = api_client.get(reverse("order-detail", kwargs={"order_number": order_number}))
+    assert owner_detail.status_code == 200
+    assert owner_detail.json()["transactions"][0]["client_secret"] == "pi_test_scoped_01_secret_xyz"
+
+    # Another customer cannot read, cancel, or retry payment on the owner's order
+    api_client.force_authenticate(user=other_shopper)
+    other_list = api_client.get(reverse("order-list-create"))
+    assert other_list.status_code == 200
+    assert other_list.json()["results"] == []
+    assert (
+        api_client.get(reverse("order-detail", kwargs={"order_number": order_number})).status_code
+        == 404
+    )
+    assert (
+        api_client.post(
+            reverse("order-retry-payment", kwargs={"order_number": order_number}),
+            {"payment_provider": PaymentProvider.STRIPE_SANDBOX},
+            format="json",
+        ).status_code
+        == 404
+    )
+    assert (
+        api_client.post(reverse("order-cancel", kwargs={"order_number": order_number})).status_code
+        == 404
+    )
+
+    # Admin order detail also omits buyer client_secret
+    api_client.force_authenticate(user=admin)
+    admin_detail = api_client.get(
+        reverse("admin-order-detail", kwargs={"order_number": order_number})
+    )
+    assert admin_detail.status_code == 200
+    assert "client_secret" not in admin_detail.json()["transactions"][0]
+
+    # Verified webhook marks order PAID -> client_secret is no longer returned to anyone
+    paid_payload = json.dumps(
+        {
+            "id": "evt_scoped_paid_1",
+            "type": "payment_intent.succeeded",
+            "data": {"object": {"id": "pi_test_scoped_01"}},
+        }
+    ).encode("utf-8")
+    assert (
+        api_client.post(
+            reverse("stripe-webhook"),
+            data=paid_payload,
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=_stripe_signature_header(paid_payload, "whsec_test_mock_secret"),
+        ).status_code
+        == 200
+    )
+
+    api_client.force_authenticate(user=shopper)
+    paid_detail = api_client.get(reverse("order-detail", kwargs={"order_number": order_number}))
+    assert paid_detail.status_code == 200
+    assert paid_detail.json()["status"] == OrderStatus.PAID
+    assert paid_detail.json()["transactions"][0]["client_secret"] == ""
