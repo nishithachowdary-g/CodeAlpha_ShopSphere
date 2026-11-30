@@ -52,9 +52,9 @@ export function LandingPage() {
   return (
     <div>
       {/* Editorial Hero */}
-      <section ref={heroRef} className="border-b border-border bg-canvas">
-        <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-12 lg:gap-12 lg:px-8 lg:py-20">
-          <div className="lg:col-span-6">
+      <section ref={heroRef} className="overflow-x-clip border-b border-border bg-canvas">
+        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-10 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-12 lg:gap-12 lg:px-8 lg:py-20">
+          <div className="min-w-0 lg:col-span-6">
             <p className="hero-stagger text-xs font-semibold tracking-[0.2em] uppercase text-bronze">
               Collection 01 — Architectural Objects
             </p>
@@ -79,7 +79,7 @@ export function LandingPage() {
               </Link>
             </div>
 
-            <div className="hero-stagger mt-10 grid grid-cols-3 gap-6 border-t border-border pt-6">
+            <div className="hero-stagger mt-10 grid grid-cols-3 gap-4 border-t border-border pt-6 sm:gap-6">
               <div>
                 <p className="font-serif text-2xl text-ink tabular-nums">97+ CRI</p>
                 <p className="mt-0.5 text-xs text-muted">Studio-grade optics</p>
@@ -95,7 +95,7 @@ export function LandingPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-6">
+          <div className="min-w-0 lg:col-span-6">
             <HeroVisual
               fallbackImageUrl={heroFallbackImage}
               caption="Solis Anodized Desk Lamp"

@@ -74,7 +74,7 @@ export default function HeroArtifact3D() {
   const [isInteracting, setIsInteracting] = useState(false);
 
   return (
-    <div className="relative h-full w-full">
+    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
       <Canvas
         dpr={[1, 1.5]}
         camera={{ position: [2.7, 2.0, 3.6], fov: 36 }}

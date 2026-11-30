@@ -8,7 +8,7 @@ flowchart LR
     FE -->|"REST JSON + Bearer JWT + HttpOnly Refresh Cookie"| API["Django 6.1 + DRF API (Gunicorn / WhiteNoise)"]
     API -->|"psycopg + Row-Level Locks (select_for_update)"| PG["PostgreSQL 19"]
     API -->|"PaymentIntent & Refund API"| STR["Stripe Test Mode API"]
-    STR -->|"HMAC-Signed Webhooks (payment_intent.*, charge.refunded)"| API
+    STR -->|"HMAC-Signed Webhooks (payment_intent.*, charge.refunded, refund.updated)"| API
     API -->|"Local Media / Persistent Disk / Volume"| MED["Product & Media Storage"]
     GH["GitHub Actions CI/CD"] -->|"Lint + PG19 Tests + Build + Security Audit"| API
     GH -->|"Deploy Gate on main"| FE
@@ -25,3 +25,4 @@ flowchart LR
    - `config.settings.prod` hardcodes `PAYMENT_SANDBOX_MODE = False`, blocking all sandbox simulator endpoints and payloads in production.
    - Generic admin order status patching rejects direct transitions to `REFUNDED`. Verified refunds require either Stripe confirmation (`stripe.Refund.create` / signed `charge.refunded` or `refund.updated` webhook) or sandbox confirmation (in dev/test only).
 5. **Admin RBAC & Audit Trail:** Administrative mutations require `role="ADMIN"` (`is_staff=True`) enforced via `IsAdminRole`, emitting immutable `AdminAuditLog` entries.
+6. **Transport & Browser Security Headers:** Production backend responses enforce HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, HTTPS cookies, and explicit `CORS_ALLOWED_ORIGINS`. Static Vercel frontend config ([frontend/vercel.json](../frontend/vercel.json)) sets `X-Frame-Options`, `X-Content-Type-Options`, and `Referrer-Policy`, omitting a static `Content-Security-Policy` because `VITE_API_BASE_URL` varies per deployment and Stripe Elements (`js.stripe.com`, `api.stripe.com`, `hooks.stripe.com`), Google Fonts, Three.js WebGL/shaders, and GSAP/Motion inline styles require host-specific CSP tuning and live 3DS verification.

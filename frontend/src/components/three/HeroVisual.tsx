@@ -55,7 +55,7 @@ export function HeroVisual({
   );
 
   return (
-    <div className="relative aspect-[4/5] w-full overflow-hidden rounded-sm border border-border bg-stone sm:aspect-[5/5] lg:aspect-[4/4.4]">
+    <div className="relative aspect-[4/5] w-full min-w-0 max-w-full overflow-hidden rounded-sm border border-border bg-stone sm:aspect-[5/5] lg:aspect-[4/4.4]">
       {mode === "3d" ? (
         <WebGLErrorBoundary fallback={staticFallback}>
           <Suspense fallback={staticFallback}>

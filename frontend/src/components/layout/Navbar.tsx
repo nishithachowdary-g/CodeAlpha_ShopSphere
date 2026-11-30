@@ -62,7 +62,10 @@ export function Navbar() {
             type="button"
             aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
             aria-expanded={mobileMenuOpen}
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setSearchOpen(false);
+              setMobileMenuOpen((prev) => !prev);
+            }}
             className="inline-flex h-10 w-10 items-center justify-center rounded-sm text-ink hover:bg-stone lg:hidden cursor-pointer"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -93,7 +96,10 @@ export function Navbar() {
             type="button"
             aria-label="Search catalog"
             aria-expanded={searchOpen}
-            onClick={() => setSearchOpen((prev) => !prev)}
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setSearchOpen((prev) => !prev);
+            }}
             className="inline-flex h-10 w-10 items-center justify-center rounded-sm text-ink transition-colors hover:bg-stone cursor-pointer"
           >
             <Search className="h-[18px] w-[18px]" strokeWidth={1.75} />
@@ -202,7 +208,7 @@ export function Navbar() {
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="overflow-hidden border-t border-border bg-canvas lg:hidden"
+            className="absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto overflow-x-hidden border-b border-border bg-canvas shadow-lg lg:hidden"
           >
             <div className="flex flex-col space-y-1 px-4 py-4">
               {NAV_LINKS.map((item) => (

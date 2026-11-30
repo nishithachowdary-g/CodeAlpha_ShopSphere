@@ -23,7 +23,7 @@ export function MainLayout() {
 
       <Navbar />
 
-      <main id="main-content" className="flex-1">
+      <main id="main-content" className="min-w-0 flex-1 overflow-x-clip">
         <AnimatePresence mode="wait">
           <motion.div
             key={location.pathname}

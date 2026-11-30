@@ -60,6 +60,6 @@ Interactive OpenAPI / Swagger UI is served at `/api/v1/docs/` and the raw OpenAP
 | `POST, PATCH, DELETE` | `/api/v1/admin/products/{id}/variants/` | Variant & SKU stock management |
 | `POST, PATCH, DELETE` | `/api/v1/admin/products/{id}/images/` | Product image upload (`Pillow` validation), primary toggle, alt text, removal |
 | `GET` | `/api/v1/admin/orders/`, `/api/v1/admin/orders/{order_number}/` | Filter & inspect all customer orders and transactions |
-| `PATCH` | `/api/v1/admin/orders/{order_number}/status/` | Validated fulfillment transitions (`PENDING_PAYMENT`/`PAID`/`PROCESSING`/`SHIPPED`/`DELIVERED`; blocks blind `REFUNDED`) |
-| `POST` | `/api/v1/admin/orders/{order_number}/refund/` | Gateway-verified refund issuance with single-execution stock restoration |
+| `PATCH` | `/api/v1/admin/orders/{order_number}/status/` | Validated fulfillment & cancellation transitions (`PENDING_PAYMENT`/`PAID`/`PROCESSING`/`SHIPPED`/`DELIVERED`, plus `CANCELLED` from `PENDING_PAYMENT`/`PAID`/`PROCESSING` with gateway refund + single stock restoration; blocks blind `REFUNDED`) |
+| `POST` | `/api/v1/admin/orders/{order_number}/refund/` | Gateway-verified refund issuance (`note`, optional `restore_stock` boolean defaulting to `true` and preserved across `charge.refunded`/`refund.updated` webhooks; enters `REFUND_PENDING` until confirmed when Stripe returns pending) |
 | `GET, PATCH` | `/api/v1/admin/users/`, `/api/v1/admin/users/{id}/` | Customer analytics (`order_count`, `total_spent`) and account activation toggle |
