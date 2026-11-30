@@ -18,7 +18,9 @@ from rest_framework.test import APIClient
 from apps.accounts.models import User
 from apps.cart.services import add_item_to_cart
 from apps.catalog.models import Category, Product, ProductVariant
+from apps.common.models import AdminAuditLog
 from apps.orders.models import Order, OrderStatus, PaymentProvider, PaymentStatus, TransactionStatus
+from apps.orders.payments import handle_stripe_webhook
 from apps.orders.services import InsufficientStockError, create_order_from_cart
 
 pytestmark = pytest.mark.django_db
@@ -799,3 +801,549 @@ def test_stripe_sdk_payment_intent_and_refund_resource_conversion(
     assert refund_body["transactions"][0]["refund_reference"] == "re_test_sdk_1"
     stocked_variant.refresh_from_db()
     assert stocked_variant.stock_qty == 4
+
+
+def _create_paid_stripe_order(
+    api_client: APIClient,
+    shopper: User,
+    stocked_variant: ProductVariant,
+    intent_id: str,
+    *,
+    quantity: int = 1,
+) -> str:
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=quantity)
+    with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
+        mock_create.return_value = stripe.PaymentIntent.construct_from(
+            {
+                "id": intent_id,
+                "object": "payment_intent",
+                "client_secret": f"{intent_id}_secret",
+                "livemode": False,
+            },
+            "sk_test_mock_valid_key",
+        )
+        resp = api_client.post(
+            reverse("order-list-create"),
+            {
+                "shipping_address": SAMPLE_SHIPPING,
+                "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+            },
+            format="json",
+        )
+        assert resp.status_code == 201
+    order_number = resp.json()["order_number"]
+
+    paid_payload = json.dumps(
+        {
+            "id": f"evt_paid_{intent_id}",
+            "type": "payment_intent.succeeded",
+            "data": {"object": {"id": intent_id}},
+        }
+    ).encode("utf-8")
+    wh = api_client.post(
+        reverse("stripe-webhook"),
+        data=paid_payload,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE=_stripe_signature_header(paid_payload, "whsec_test_mock_secret"),
+    )
+    assert wh.status_code == 200
+    return order_number
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_admin_refund_requires_admin_authentication_and_authorization(
+    api_client, shopper, stocked_variant
+):
+    order_number = _create_paid_stripe_order(api_client, shopper, stocked_variant, "pi_auth_01")
+    url = reverse("admin-order-refund", kwargs={"order_number": order_number})
+
+    api_client.force_authenticate(user=None)
+    assert api_client.post(url, {}, format="json").status_code == 401
+
+    api_client.force_authenticate(user=shopper)
+    assert api_client.post(url, {}, format="json").status_code == 403
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+@pytest.mark.parametrize("bad_status", ["failed", "canceled"])
+def test_admin_refund_stripe_failed_or_canceled_status_rolls_back(
+    api_client, shopper, stocked_variant, bad_status
+):
+    admin = User.objects.create_user(
+        email=f"ops-{bad_status}@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    order_number = _create_paid_stripe_order(
+        api_client, shopper, stocked_variant, f"pi_{bad_status}_01"
+    )
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 3
+
+    api_client.force_authenticate(user=admin)
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": f"re_{bad_status}_1", "object": "refund", "status": bad_status},
+            "sk_test_mock_valid_key",
+        )
+        resp = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": order_number}),
+            {"note": "Attempt refund", "restore_stock": True},
+            format="json",
+        )
+
+    assert resp.status_code == 400
+    order = Order.objects.get(order_number=order_number)
+    assert order.status == OrderStatus.PAID
+    assert order.payment_status == PaymentStatus.PAID
+    assert order.stock_restored is False
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 3
+    assert not AdminAuditLog.objects.filter(
+        action="ORDER_REFUNDED", target_id=order_number
+    ).exists()
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_admin_refund_stripe_errors_rollback_without_leaking_secrets(
+    api_client, shopper, stocked_variant
+):
+    admin = User.objects.create_user(
+        email="ops-stripe-err@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    order_number = _create_paid_stripe_order(api_client, shopper, stocked_variant, "pi_err_01")
+    url = reverse("admin-order-refund", kwargs={"order_number": order_number})
+    api_client.force_authenticate(user=admin)
+
+    with patch(
+        "apps.orders.payments.stripe.Refund.create",
+        side_effect=stripe.InvalidRequestError(
+            "Charge ch_123 already refunded under sk_test_secret_leak",
+            param="payment_intent",
+        ),
+    ):
+        invalid_resp = api_client.post(url, {"restore_stock": True}, format="json")
+    assert invalid_resp.status_code == 400
+    assert "sk_test_" not in invalid_resp.content.decode("utf-8")
+    assert "ch_123" not in invalid_resp.content.decode("utf-8")
+
+    with patch(
+        "apps.orders.payments.stripe.Refund.create",
+        side_effect=stripe.APIConnectionError("Network timeout to api.stripe.com"),
+    ):
+        network_resp = api_client.post(url, {"restore_stock": True}, format="json")
+    assert network_resp.status_code == 502
+    assert network_resp.json()["error"]["code"] == "PAYMENT_GATEWAY_ERROR"
+
+    order = Order.objects.get(order_number=order_number)
+    assert order.status == OrderStatus.PAID
+    assert order.payment_status == PaymentStatus.PAID
+    assert order.stock_restored is False
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 3
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_refund_updated_webhook_and_cancelled_order_idempotency(
+    api_client, shopper, stocked_variant
+):
+    admin = User.objects.create_user(
+        email="ops-wh-updated@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    order_number = _create_paid_stripe_order(
+        api_client, shopper, stocked_variant, "pi_wh_upd_01", quantity=2
+    )
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    # Pending refund followed by refund.updated webhook
+    api_client.force_authenticate(user=admin)
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": "re_upd_1", "object": "refund", "status": "pending"},
+            "sk_test_mock_valid_key",
+        )
+        assert (
+            api_client.post(
+                reverse("admin-order-refund", kwargs={"order_number": order_number}),
+                {"restore_stock": True},
+                format="json",
+            ).status_code
+            == 200
+        )
+
+    # Customer (owner) cancels order while REFUND_PENDING -> stays CANCELLED, stock restored once
+    api_client.force_authenticate(user=shopper)
+    cancel_resp = api_client.post(reverse("order-cancel", kwargs={"order_number": order_number}))
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["status"] == OrderStatus.CANCELLED
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
+
+    # refund.updated webhook transitions payment -> REFUNDED while keeping status=CANCELLED
+    upd_payload = json.dumps(
+        {
+            "id": "evt_ref_upd_1",
+            "type": "refund.updated",
+            "data": {
+                "object": {
+                    "id": "re_upd_1",
+                    "payment_intent": "pi_wh_upd_01",
+                    "status": "succeeded",
+                }
+            },
+        }
+    ).encode("utf-8")
+    wh_resp = api_client.post(
+        reverse("stripe-webhook"),
+        data=upd_payload,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE=_stripe_signature_header(upd_payload, "whsec_test_mock_secret"),
+    )
+    assert wh_resp.status_code == 200
+    order = Order.objects.get(order_number=order_number)
+    assert order.status == OrderStatus.CANCELLED
+    assert order.payment_status == PaymentStatus.REFUNDED
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
+
+    # Re-calling admin refund on CANCELLED+REFUNDED order is idempotent (200) and avoids Stripe
+    api_client.force_authenticate(user=admin)
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund_again:
+        retry_resp = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": order_number}),
+            {"restore_stock": True},
+            format="json",
+        )
+    assert retry_resp.status_code == 200
+    mock_refund_again.assert_not_called()
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 4
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+@pytest.mark.parametrize("stripe_status", ["succeeded", "pending"])
+def test_admin_refund_restore_stock_false_preserved_across_webhooks(
+    api_client, shopper, stocked_variant, stripe_status
+):
+    admin = User.objects.create_user(
+        email=f"ops-norestock-{stripe_status}@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+    intent_id = f"pi_norestock_{stripe_status}"
+    order_number = _create_paid_stripe_order(
+        api_client, shopper, stocked_variant, intent_id, quantity=2
+    )
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    api_client.force_authenticate(user=admin)
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": f"re_norestock_{stripe_status}", "object": "refund", "status": stripe_status},
+            "sk_test_mock_valid_key",
+        )
+        resp = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": order_number}),
+            {"note": "Damaged return - do not restock", "restore_stock": False},
+            format="json",
+        )
+    assert resp.status_code == 200
+    assert resp.json()["stock_restored"] is False
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+    # Subsequent charge.refunded webhook MUST honor restore_stock=False
+    ch_payload = json.dumps(
+        {
+            "id": f"evt_nr_{stripe_status}",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": f"ch_nr_{stripe_status}",
+                    "payment_intent": intent_id,
+                    "refunded": True,
+                    "amount_refunded": 43200,
+                    "refunds": {
+                        "data": [{"id": f"re_norestock_{stripe_status}", "status": "succeeded"}]
+                    },
+                }
+            },
+        }
+    ).encode("utf-8")
+    wh_resp = api_client.post(
+        reverse("stripe-webhook"),
+        data=ch_payload,
+        content_type="application/json",
+        HTTP_STRIPE_SIGNATURE=_stripe_signature_header(ch_payload, "whsec_test_mock_secret"),
+    )
+    assert wh_resp.status_code == 200
+    order = Order.objects.get(order_number=order_number)
+    assert order.status == OrderStatus.REFUNDED
+    assert order.payment_status == PaymentStatus.REFUNDED
+    assert order.stock_restored is False
+    stocked_variant.refresh_from_db()
+    assert stocked_variant.stock_qty == 2
+
+
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_admin_refund_eligible_and_ineligible_status_combinations(
+    api_client, shopper, stocked_variant
+):
+    admin = User.objects.create_user(
+        email="ops-matrix@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+
+    # 1. PENDING_PAYMENT / PENDING -> rejected (400)
+    api_client.force_authenticate(user=shopper)
+    add_item_to_cart(user=shopper, variant_id=stocked_variant.id, quantity=1)
+    with patch("apps.orders.payments.stripe.PaymentIntent.create") as mock_create:
+        mock_create.return_value = stripe.PaymentIntent.construct_from(
+            {
+                "id": "pi_unpaid_matrix",
+                "object": "payment_intent",
+                "client_secret": "pi_unpaid_matrix_secret",
+                "livemode": False,
+            },
+            "sk_test_mock_valid_key",
+        )
+        unpaid_num = api_client.post(
+            reverse("order-list-create"),
+            {
+                "shipping_address": SAMPLE_SHIPPING,
+                "payment_provider": PaymentProvider.STRIPE_SANDBOX,
+            },
+            format="json",
+        ).json()["order_number"]
+
+    api_client.force_authenticate(user=admin)
+    assert (
+        api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": unpaid_num}), {}, format="json"
+        ).status_code
+        == 400
+    )
+
+    # 2. CANCELLED unpaid order -> rejected (400)
+    assert (
+        api_client.patch(
+            reverse("admin-order-update-status", kwargs={"order_number": unpaid_num}),
+            {"status": OrderStatus.CANCELLED},
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": unpaid_num}), {}, format="json"
+        ).status_code
+        == 400
+    )
+
+    # 3. SHIPPED (paid) -> rejected (400), DELIVERED (paid) -> allowed (200)
+    ship_num = _create_paid_stripe_order(api_client, shopper, stocked_variant, "pi_ship_matrix")
+    api_client.force_authenticate(user=admin)
+    assert (
+        api_client.patch(
+            reverse("admin-order-update-status", kwargs={"order_number": ship_num}),
+            {"status": OrderStatus.SHIPPED},
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": ship_num}), {}, format="json"
+        ).status_code
+        == 400
+    )
+    assert (
+        api_client.patch(
+            reverse("admin-order-update-status", kwargs={"order_number": ship_num}),
+            {"status": OrderStatus.DELIVERED},
+            format="json",
+        ).status_code
+        == 200
+    )
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": "re_delivered_1", "object": "refund", "status": "succeeded"},
+            "sk_test_mock_valid_key",
+        )
+        deliv_refund = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": ship_num}),
+            {"restore_stock": True},
+            format="json",
+        )
+    assert deliv_refund.status_code == 200
+    assert deliv_refund.json()["status"] == OrderStatus.REFUNDED
+
+    # 4. PROCESSING (paid) -> allowed (200)
+    proc_num = _create_paid_stripe_order(api_client, shopper, stocked_variant, "pi_proc_matrix")
+    api_client.force_authenticate(user=admin)
+    api_client.patch(
+        reverse("admin-order-update-status", kwargs={"order_number": proc_num}),
+        {"status": OrderStatus.PROCESSING},
+        format="json",
+    )
+    with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+        mock_refund.return_value = stripe.Refund.construct_from(
+            {"id": "re_proc_1", "object": "refund", "status": "succeeded"},
+            "sk_test_mock_valid_key",
+        )
+        proc_refund = api_client.post(
+            reverse("admin-order-refund", kwargs={"order_number": proc_num}),
+            {"restore_stock": True},
+            format="json",
+        )
+    assert proc_refund.status_code == 200
+    assert proc_refund.json()["status"] == OrderStatus.REFUNDED
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(
+    PAYMENT_SANDBOX_MODE=False,
+    STRIPE_SECRET_KEY="sk_test_mock_valid_key",
+    STRIPE_WEBHOOK_SECRET="whsec_test_mock_secret",
+)
+def test_concurrent_admin_refund_and_webhook_restore_stock_strictly_once():
+    cat = Category.objects.create(name="Concurrent Refund", slug="concurrent-refund")
+    prod = Product.objects.create(
+        category=cat,
+        name="Precision Stand",
+        slug="precision-stand",
+        description="Precision test item.",
+        base_price=Decimal("120.00"),
+    )
+    variant = ProductVariant.objects.create(
+        product=prod,
+        sku="PRC-01",
+        label="Black",
+        price=Decimal("120.00"),
+        stock_qty=5,
+        is_default=True,
+    )
+    shopper = User.objects.create_user(
+        email="concref-buyer@example.com",
+        password="StrongPassword!123",
+        first_name="Buyer",
+        last_name="One",
+    )
+    admin = User.objects.create_user(
+        email="concref-admin@example.com",
+        password="StrongPassword!123",
+        first_name="Ops",
+        last_name="Admin",
+        role="ADMIN",
+        is_staff=True,
+    )
+
+    client = APIClient()
+    order_number = _create_paid_stripe_order(
+        client, shopper, variant, "pi_concurrent_ref_01", quantity=2
+    )
+    variant.refresh_from_db()
+    assert variant.stock_qty == 3
+
+    refunded_payload = json.dumps(
+        {
+            "id": "evt_conc_refund_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_conc_1",
+                    "payment_intent": "pi_concurrent_ref_01",
+                    "refunded": True,
+                    "amount_refunded": 27360,
+                    "refunds": {"data": [{"id": "re_conc_1", "status": "succeeded"}]},
+                }
+            },
+        }
+    ).encode("utf-8")
+    sig = _stripe_signature_header(refunded_payload, "whsec_test_mock_secret")
+
+    def run_admin_refund() -> int:
+        connections.close_all()
+        c = APIClient()
+        c.force_authenticate(user=admin)
+        try:
+            with patch("apps.orders.payments.stripe.Refund.create") as mock_refund:
+                mock_refund.return_value = stripe.Refund.construct_from(
+                    {"id": "re_conc_1", "object": "refund", "status": "succeeded"},
+                    "sk_test_mock_valid_key",
+                )
+                return c.post(
+                    reverse("admin-order-refund", kwargs={"order_number": order_number}),
+                    {"restore_stock": True},
+                    format="json",
+                ).status_code
+        finally:
+            connections.close_all()
+
+    def run_webhook() -> int:
+        connections.close_all()
+        try:
+            res = handle_stripe_webhook(payload=refunded_payload, sig_header=sig)
+            return 200 if res.get("received") else 500
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_admin = pool.submit(run_admin_refund)
+        f_wh = pool.submit(run_webhook)
+        statuses = [f_admin.result(), f_wh.result()]
+
+    assert statuses == [200, 200]
+    order = Order.objects.get(order_number=order_number)
+    assert order.status == OrderStatus.REFUNDED
+    assert order.payment_status == PaymentStatus.REFUNDED
+    assert order.stock_restored is True
+    variant.refresh_from_db()
+    assert variant.stock_qty == 5

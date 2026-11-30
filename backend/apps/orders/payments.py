@@ -1,5 +1,6 @@
 """Payment gateway adapters for Stripe Test Mode and the Sandbox Simulator."""
 
+import logging
 import uuid
 from decimal import Decimal
 
@@ -22,11 +23,19 @@ from .models import (
 )
 from .stock import restore_order_stock_once
 
+logger = logging.getLogger(__name__)
+
 
 class PaymentConfigurationError(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_detail = "Payment provider is not configured."
     default_code = "PAYMENT_NOT_CONFIGURED"
+
+
+class PaymentGatewayError(APIException):
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_detail = "Payment gateway error occurred while processing the request."
+    default_code = "PAYMENT_GATEWAY_ERROR"
 
 
 def is_stripe_configured() -> bool:
@@ -84,16 +93,35 @@ def initialize_payment_for_order(
 
         stripe.api_key = settings.STRIPE_SECRET_KEY
         amount_cents = int((order.total_amount * Decimal("100")).to_integral_value())
-        intent = stripe.PaymentIntent.create(
-            amount=amount_cents,
-            currency=order.currency.lower(),
-            automatic_payment_methods={"enabled": True},
-            metadata={
-                "order_id": str(order.id),
-                "order_number": order.order_number,
-            },
-            idempotency_key=f"shopsphere-{order.id}-{idempotency_key or 'init'}",
-        )
+        try:
+            intent = stripe.PaymentIntent.create(
+                amount=amount_cents,
+                currency=order.currency.lower(),
+                automatic_payment_methods={"enabled": True},
+                metadata={
+                    "order_id": str(order.id),
+                    "order_number": order.order_number,
+                },
+                idempotency_key=f"shopsphere-{order.id}-{idempotency_key or 'init'}",
+            )
+        except stripe.InvalidRequestError as exc:
+            logger.warning(
+                "Stripe rejected PaymentIntent creation for order %s (%s).",
+                order.order_number,
+                type(exc).__name__,
+            )
+            raise ValidationError(
+                {"payment": "Stripe could not initialize payment for this order."}
+            ) from exc
+        except stripe.StripeError as exc:
+            logger.warning(
+                "Stripe API error creating PaymentIntent for order %s (%s).",
+                order.order_number,
+                type(exc).__name__,
+            )
+            raise PaymentGatewayError(
+                "Unable to reach the payment gateway to initialize payment. Please try again."
+            ) from exc
         intent_data = _stripe_resource_to_dict(intent)
         return PaymentTransaction.objects.create(
             order=order,
@@ -237,13 +265,17 @@ def handle_stripe_webhook(*, payload: bytes, sig_header: str) -> dict:
     if not lookup_intent_id:
         return {"received": True, "processed": False}
 
-    tx = (
-        PaymentTransaction.objects.select_for_update()
-        .filter(provider=PaymentProvider.STRIPE_SANDBOX, provider_reference=lookup_intent_id)
-        .first()
-    )
+    tx = PaymentTransaction.objects.filter(
+        provider=PaymentProvider.STRIPE_SANDBOX,
+        provider_reference=lookup_intent_id,
+    ).first()
     if tx is None:
         return {"received": True, "processed": False}
+
+    # Lock Order before PaymentTransaction to match cancel_order / refund_order_by_admin
+    # and prevent lock-order deadlocks under concurrent webhook delivery.
+    Order.objects.select_for_update().get(id=tx.order_id)
+    tx = PaymentTransaction.objects.select_for_update().get(id=tx.id)
 
     if event_type == "payment_intent.succeeded":
         _mark_transaction_succeeded(
@@ -273,11 +305,12 @@ def handle_stripe_webhook(*, payload: bytes, sig_header: str) -> dict:
             refund_succeeded = data_object.get("status") == "succeeded"
 
         if refund_succeeded:
+            should_restore_stock = bool((tx.metadata or {}).get("restore_stock_on_refund", True))
             _apply_confirmed_refund(
                 tx=tx,
                 refund_reference=refund_id,
                 note=f"Stripe webhook refund verified ({event_dict.get('id', 'evt')}).",
-                restore_stock=True,
+                restore_stock=should_restore_stock,
             )
             return {"received": True, "processed": True, "status": "REFUNDED"}
 
@@ -328,6 +361,7 @@ def execute_confirmed_refund(
     *,
     order: Order,
     reason: str = "",
+    restore_stock: bool | None = None,
 ) -> tuple[PaymentTransaction, str, str]:
     """Execute or validate a payment-gateway refund before allowing REFUNDED state.
 
@@ -353,6 +387,10 @@ def execute_confirmed_refund(
             {"payment": "Cannot refund an order without a confirmed succeeded payment transaction."}
         )
 
+    updated_metadata = dict(tx.metadata or {})
+    if restore_stock is not None:
+        updated_metadata["restore_stock_on_refund"] = bool(restore_stock)
+
     if tx.provider == PaymentProvider.SANDBOX_SIMULATOR:
         if not getattr(settings, "PAYMENT_SANDBOX_MODE", False):
             raise PaymentConfigurationError(
@@ -363,7 +401,8 @@ def execute_confirmed_refund(
         tx.refund_reference = refund_ref
         if tx.refunded_at is None:
             tx.refunded_at = timezone.now()
-        tx.metadata = {**(tx.metadata or {}), "refund_reason": reason[:120]}
+        updated_metadata["refund_reason"] = reason[:120]
+        tx.metadata = updated_metadata
         tx.save(
             update_fields=["status", "refund_reference", "refunded_at", "metadata", "updated_at"]
         )
@@ -381,27 +420,63 @@ def execute_confirmed_refund(
             )
 
         stripe.api_key = settings.STRIPE_SECRET_KEY
-        refund = stripe.Refund.create(
-            payment_intent=tx.provider_reference,
-            reason="requested_by_customer",
-            metadata={"order_id": str(order.id), "order_number": order.order_number},
-            idempotency_key=f"shopsphere-refund-{order.id}-{tx.id}",
-        )
+        try:
+            refund = stripe.Refund.create(
+                payment_intent=tx.provider_reference,
+                reason="requested_by_customer",
+                metadata={"order_id": str(order.id), "order_number": order.order_number},
+                idempotency_key=f"shopsphere-refund-{order.id}-{tx.id}",
+            )
+        except stripe.InvalidRequestError as exc:
+            logger.warning(
+                "Stripe rejected refund request for order %s (%s).",
+                order.order_number,
+                type(exc).__name__,
+            )
+            raise ValidationError(
+                {
+                    "payment": (
+                        "Stripe rejected the refund request. "
+                        "Verify the payment state before retrying."
+                    )
+                }
+            ) from exc
+        except stripe.StripeError as exc:
+            logger.warning(
+                "Stripe API error during refund for order %s (%s).",
+                order.order_number,
+                type(exc).__name__,
+            )
+            raise PaymentGatewayError(
+                "Payment gateway error while processing the refund. "
+                "No changes were saved; please try again."
+            ) from exc
+
         refund_data = _stripe_resource_to_dict(refund)
         refund_id = refund_data.get("id") or ""
         refund_status = refund_data.get("status") or "pending"
         if refund_status == "failed" or refund_status == "canceled":
             raise ValidationError(
-                {"payment": f"Stripe rejected refund for intent {tx.provider_reference}."}
+                {"payment": "Stripe declined the refund request. No changes were saved."}
             )
         tx.refund_reference = refund_id
+        tx.metadata = updated_metadata
         if refund_status == "succeeded":
             tx.status = TransactionStatus.REFUNDED
-            tx.refunded_at = timezone.now()
-            tx.save(update_fields=["status", "refund_reference", "refunded_at", "updated_at"])
+            if tx.refunded_at is None:
+                tx.refunded_at = timezone.now()
+            tx.save(
+                update_fields=[
+                    "status",
+                    "refund_reference",
+                    "refunded_at",
+                    "metadata",
+                    "updated_at",
+                ]
+            )
             return tx, "succeeded", refund_id
 
-        tx.save(update_fields=["refund_reference", "updated_at"])
+        tx.save(update_fields=["refund_reference", "metadata", "updated_at"])
         return tx, "pending", refund_id
 
     raise ValidationError({"payment": "Unsupported payment provider for refund."})

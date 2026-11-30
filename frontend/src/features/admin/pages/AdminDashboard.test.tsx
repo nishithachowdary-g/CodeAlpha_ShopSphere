@@ -375,9 +375,12 @@ describe("Admin Dashboard & Guard", () => {
 
     await user.click(await screen.findByRole("button", { name: /Inspect & Update/i }));
     await user.click(await screen.findByRole("button", { name: /Issue Verified Refund/i }));
+    await user.click(await screen.findByRole("button", { name: /Confirm Refund/i }));
 
     await waitFor(() => {
       expect(vi.mocked(adminApi.refundAdminOrder)).toHaveBeenCalled();
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["orders"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["order"] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products"] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["product"] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["admin", "products"] });

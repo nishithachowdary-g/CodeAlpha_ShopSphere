@@ -134,6 +134,7 @@ def transition_order_status_by_admin(
             _, refund_outcome, _ = execute_confirmed_refund(
                 order=locked,
                 reason=note.strip() or "Admin order cancellation",
+                restore_stock=True,
             )
             locked.payment_status = (
                 PaymentStatus.REFUNDED
@@ -175,7 +176,10 @@ def refund_order_by_admin(
 ) -> Order:
     """Issue a gateway-verified refund for a paid order with single-execution stock restoration."""
     locked = Order.objects.select_for_update().get(id=order.id)
-    if locked.status == OrderStatus.REFUNDED and locked.payment_status == PaymentStatus.REFUNDED:
+    if locked.payment_status == PaymentStatus.REFUNDED and locked.status in {
+        OrderStatus.REFUNDED,
+        OrderStatus.CANCELLED,
+    }:
         return locked
 
     if locked.payment_status not in {PaymentStatus.PAID, PaymentStatus.REFUND_PENDING}:
@@ -193,6 +197,7 @@ def refund_order_by_admin(
     _, refund_outcome, refund_ref = execute_confirmed_refund(
         order=locked,
         reason=note.strip() or "Admin verified refund",
+        restore_stock=restore_stock,
     )
     prev_status = locked.status
     if refund_outcome == "succeeded":

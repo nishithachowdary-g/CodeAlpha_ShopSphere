@@ -274,6 +274,7 @@ def cancel_order(*, order: Order, actor, reason: str = "") -> Order:
         _, refund_outcome, refund_ref = execute_confirmed_refund(
             order=locked_order,
             reason=reason or "Order cancelled",
+            restore_stock=True,
         )
         if refund_outcome == "succeeded":
             locked_order.payment_status = PaymentStatus.REFUNDED
