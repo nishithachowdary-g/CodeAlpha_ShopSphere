@@ -75,6 +75,18 @@ CodeAlpha_ShopSphere/
 
 ## Screenshots
 
+### Storefront & Studio Admin Walkthrough
+
+| Homepage & Interactive 3D Hero | Product Catalog & Filters | Product Detail & Variant Stock |
+| :---: | :---: | :---: |
+| ![Homepage](screenshots/01-homepage.png)<br><sub>Editorial storefront landing page featuring the interactive Three.js hero lamp, category navigation, and live inventory highlights.</sub> | ![Product Catalog](screenshots/02-product-catalog.png)<br><sub>Filterable product catalog with category, price range, studio/brand, stock filtering, and sorting controls.</sub> | ![Product Details](screenshots/03-product-details.png)<br><sub>Product detail view with SKU-level variant selection, real-time stock indicator (`In stock — 25 ready to ship`), and bag actions.</sub> |
+
+| Slide-Over Shopping Bag | Studio Admin Analytics & Inventory | Admin Order & Refund Management |
+| :---: | :---: | :---: |
+| ![Shopping Bag](screenshots/04-shopping-bag.png)<br><sub>Slide-over `BagDrawer` synced with PostgreSQL cart state, live quantity adjustments, subtotal calculation, and checkout handoff.</sub> | ![Admin Dashboard](screenshots/05-admin-dashboard.png)<br><sub>Role-protected Studio Admin overview displaying net revenue KPIs, order status breakdown, and low/out-of-stock health metrics.</sub> | ![Admin Orders](screenshots/06-admin-orders.png)<br><sub>Admin fulfillment console showing separate order status, payment status, and `Stock Restored` indicators across paid, cancelled, and refunded orders.</sub> |
+
+### Responsive & Verification Captures
+
 | Studio Admin (Desktop) | Catalog & Search | Verified Order Confirmation | Studio Admin (Mobile) |
 | :---: | :---: | :---: | :---: |
 | ![Admin Overview Desktop](docs/screenshots/admin-overview-desktop.png) | ![Catalog Mobile](docs/screenshots/catalog-mobile.png) | ![Order Detail Mobile](docs/screenshots/order-confirmed-mobile.png) | ![Admin Overview Mobile](docs/screenshots/admin-overview-mobile.png) |
